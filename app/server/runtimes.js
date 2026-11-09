@@ -95,7 +95,7 @@ function spawnLines(bin, args, { cwd, signal, onLine, onStderr, env }) {
 }
 
 const claude = {
-  async run({ prompt, cwd, kind, sessionId, model, signal, onText, settings, env }) {
+  async run({ prompt, cwd, kind, sessionId, model, signal, onText, settings, env, onSession }) {
     const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
     const permission = ['plan', 'chief', 'review'].includes(kind) ? 'plan' : settings.claudePermissionMode || 'acceptEdits';
     args.push('--permission-mode', permission);
@@ -115,7 +115,10 @@ const claude = {
         } catch {
           return;
         }
-        if (ev.session_id) sid = ev.session_id;
+        if (ev.session_id && ev.session_id !== sid) {
+          sid = ev.session_id;
+          onSession?.(sid); // known early, so a redirected turn can resume this same session
+        }
         if (ev.type === 'assistant') {
           for (const c of ev.message?.content || []) {
             if (c.type === 'text' && c.text) {

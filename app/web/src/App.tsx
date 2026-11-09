@@ -119,7 +119,7 @@ export function App() {
   const online = useOnline();
   const [lang, setLang] = usePref<Lang>('lang', navigator.language.startsWith('zh') ? 'zh' : 'en');
   const [theme, setTheme] = usePref<string>('theme', 'system');
-  const [page, setPage] = usePref<Page>('page', 'workspace');
+  const [page, setPageState] = usePref<Page>('page', 'workspace');
   const [projectId, setProjectId] = usePref<string>('project', '');
   const [view, setView] = usePref<View>('view', 'all');
   const [font, setFont] = usePref<string>('font', '100');
@@ -137,7 +137,44 @@ export function App() {
     (document.body.style as any).zoom = String(Number(font) / 100);
   }, [theme, lang, font]);
 
-  const openTodo = useCallback((id: string) => setOpen(id), []);
+  const setPage = useCallback((p: Page) => {
+    setPageState(p);
+    if (location.hash !== `#/${p}`) history.pushState(null, '', `#/${p}`);
+  }, []);
+  const openTodo = useCallback((id: string) => {
+    setOpen(id);
+    const n = (window as any).__crewTodos?.find((x: Todo) => x.id === id)?.number;
+    if (n) history.pushState(null, '', `#/todo/${n}`);
+  }, []);
+  const closeTodo = useCallback(() => {
+    setOpen(null);
+    if (/^#\/todo\//.test(location.hash) || /^#todo=/.test(location.hash)) history.pushState(null, '', `#/${(localStorage.getItem('crewboard.page') || 'workspace')}`);
+  }, []);
+  // Follow the address: #/inbox, #/workspace, #/todo/12 (and #todo=12 from notifications).
+  useEffect(() => {
+    const read = () => {
+      const h = location.hash;
+      const todo = h.match(/^#(?:\/todo\/|todo=)(\d+)/);
+      if (todo) {
+        const x = (window as any).__crewTodos?.find((y: Todo) => String(y.number) === todo[1]);
+        if (x) setOpen(x.id);
+        return;
+      }
+      const p = h.match(/^#\/(\w+)/)?.[1] as Page | undefined;
+      if (p && ['inbox', 'workspace', 'chat', 'agents', 'projects', 'schedules', 'usage', 'settings'].includes(p)) {
+        setPageState(p);
+        setOpen(null);
+      }
+    };
+    window.addEventListener('popstate', read);
+    window.addEventListener('hashchange', read);
+    return () => (window.removeEventListener('popstate', read), window.removeEventListener('hashchange', read));
+  }, []);
+  // Once the todos are loaded, a deep link to one can open it.
+  const loaded = !!state;
+  useEffect(() => {
+    if (loaded) window.dispatchEvent(new HashChangeEvent('hashchange'));
+  }, [loaded]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -152,6 +189,7 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [open, palette]);
 
+  (window as any).__crewTodos = state?.todos;
   if (!state) {
     return (
       <div className="boot">
@@ -250,7 +288,7 @@ export function App() {
           </>
         )}
 
-        {open && <TodoDrawer state={state as State} id={open} onClose={() => setOpen(null)} onOpen={openTodo} />}
+        {open && <TodoDrawer state={state as State} id={open} onClose={closeTodo} onOpen={openTodo} />}
         {palette && <Palette state={state} onClose={() => setPalette(false)} onOpen={openTodo} onGo={setPage} />}
         {creating && (
           <NewTodo

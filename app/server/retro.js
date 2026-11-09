@@ -60,7 +60,7 @@ const mins = (ms) => (ms == null ? '—' : ms < 3600e3 ? `${Math.round(ms / 6000
 export function retroText(s, cn) {
   if (cn) {
     return [
-      `📊 近 ${s.days} 天回顾`,
+      `近 ${s.days} 天回顾`,
       `完成 ${s.done} 个任务，新建 ${s.created} 个，还有 ${s.open} 个未完成。`,
       `智能体共运行 ${s.runs} 轮（失败 ${s.failedRuns} 轮），耗时 ${mins(s.agentMs)}，花费 $${s.usd.toFixed(2)}${s.unpricedRuns ? `（另有 ${s.unpricedRuns} 轮未上报费用）` : ''}。`,
       `返工率 ${pct(s.reworkRate)}，检查一次通过率 ${pct(s.checksFirstPass)}，AI 审查发现高 ${s.findings.high} / 中 ${s.findings.medium}，合并冲突 ${s.conflicts} 次，从建任务到完成的中位时间 ${mins(s.medianLeadMs)}。`,
@@ -71,7 +71,7 @@ export function retroText(s, cn) {
       .join('\n');
   }
   return [
-    `📊 Retro, last ${s.days} days`,
+    `Retro, last ${s.days} days`,
     `${s.done} todos done, ${s.created} created, ${s.open} still open.`,
     `${s.runs} agent turns (${s.failedRuns} failed), ${mins(s.agentMs)} of agent time, $${s.usd.toFixed(2)}${s.unpricedRuns ? ` (+${s.unpricedRuns} turns without a reported cost)` : ''}.`,
     `Rework rate ${pct(s.reworkRate)}, checks green on first try ${pct(s.checksFirstPass)}, AI review found ${s.findings.high} high / ${s.findings.medium} medium, ${s.conflicts} merge conflicts, median time to done ${mins(s.medianLeadMs)}.`,

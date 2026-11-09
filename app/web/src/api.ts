@@ -35,7 +35,7 @@ export interface Runtime { id: string; name: string; available: boolean; version
 export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean; verify: boolean; verifyAttempts: number; reviewer: string; reviewAutoFix: boolean; budgetMinutes: number; budgetUsd: number; publicUrl?: string; delegateDepth: number; delegateChildren: number }
 export interface State {
   settings: Settings; projects: Project[]; agents: Agent[]; todos: Todo[]; chief: ChiefMessage[]; chiefBusy: boolean; topics: Topic[]; mcpPath: string;
-  workers: Worker[]; previews: { todoId: string; url: string; ready: boolean }[]; rules: Rule[]; sources: Source[]; events: EventRec[]; channels: Channel[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;
+  workers: Worker[]; pairings: { code: string; words: string[]; host: string; name: string }[]; previews: { todoId: string; url: string; ready: boolean }[]; rules: Rule[]; sources: Source[]; events: EventRec[]; channels: Channel[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;
 }
 
 // The desktop app passes its server address in the URL hash; the web build talks to its own origin.
@@ -167,6 +167,10 @@ export const actions = {
   testChannel: (id: string) => api('POST', `/channels/${id}/test`, {}),
   deleteChannel: (id: string) => api('DELETE', `/channels/${id}`),
   addWorker: (name: string, capacity: number) => api<{ id: string; key: string }>('POST', '/workers', { name, capacity }),
+  pairWorker: () => api<{ code: string }>('POST', '/workers/pair', {}),
+  sshWorker: (target: string) => api<{ code: string }>('POST', '/workers/ssh', { target }),
+  approvePairing: (code: string) => api('POST', '/workers/approve', { code }),
+  rejectPairing: (code: string) => api('POST', '/workers/reject', { code }),
   updateWorker: (id: string, capacity: number) => api('PATCH', `/workers/${id}`, { capacity }),
   deleteWorker: (id: string) => api('DELETE', `/workers/${id}`),
   retro: (days = 7) => api<Retro>('GET', `/retro?days=${days}`),

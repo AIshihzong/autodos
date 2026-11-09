@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { actions, ago, COLUMNS, Phase, State, Todo } from './api';
 import { Dict, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
@@ -90,6 +90,11 @@ export function Board({ state, filter, projectId, onOpen, only, onCreate }: { st
   const t = useT();
   const [over, setOver] = useState<string | null>(null);
   const [error, setError] = useState('');
+  useEffect(() => {
+    if (!error) return;
+    const h = setTimeout(() => setError(''), 6000);
+    return () => clearTimeout(h);
+  }, [error]);
   const q = filter.trim().toLowerCase();
   const todos = state.todos
     .filter((x) => !projectId || x.projectId === projectId)
@@ -113,7 +118,7 @@ export function Board({ state, filter, projectId, onOpen, only, onCreate }: { st
   return (
     <div className="board-wrap">
       {error && (
-        <div className="toast err" onClick={() => setError('')}>
+        <div className="toast err" role="status" aria-live="polite" onClick={() => setError('')}>
           {error}
         </div>
       )}
@@ -144,6 +149,11 @@ export function Board({ state, filter, projectId, onOpen, only, onCreate }: { st
                 )}
               </header>
               <div className="cards">
+                {col.key === 'backlog' && todos.length === 0 && onCreate && (
+                  <button className="empty-add" onClick={onCreate}>
+                    <Icon name="plus" size={15} /> {t.newTodo}
+                  </button>
+                )}
                 {items.map((x) => (
                   <Card key={x.id} todo={x} state={state} onOpen={onOpen} />
                 ))}
@@ -185,7 +195,7 @@ export function NewTodo({ state, projectId, onClose, onCreated }: { state: State
     }
   };
   return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-back" role="dialog" aria-modal="true" aria-label={t.newTodo} onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
       <form
         className="modal"
         onSubmit={(e) => {
@@ -194,8 +204,8 @@ export function NewTodo({ state, projectId, onClose, onCreated }: { state: State
         }}
       >
         <h2>{t.newTodo}</h2>
-        <input autoFocus placeholder={t.title} value={form.title} onChange={(e) => set('title', e.target.value)} />
-        <textarea placeholder={t.description} rows={4} value={form.description} onChange={(e) => set('description', e.target.value)} />
+        <input autoFocus aria-label={t.title} placeholder={t.title} value={form.title} onChange={(e) => set('title', e.target.value)} />
+        <textarea aria-label={t.description} placeholder={t.description} rows={4} value={form.description} onChange={(e) => set('description', e.target.value)} />
         <div className="grid2">
           <label>
             {t.agent}

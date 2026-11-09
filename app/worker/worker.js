@@ -127,19 +127,52 @@ export async function runWorker({ hub, key, dir = path.join(os.homedir(), '.crew
   for (const c of running.values()) c.abort();
 }
 
+/** Trade a one-time pairing code for a machine key: print the four words, wait for approval, save the key. */
+export async function pairWorker({ hub, code, dir = path.join(os.homedir(), '.crewboard-worker'), log = console.log }) {
+  hub = hub.replace(/\/$/, '');
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const post = async (p, body) => {
+    const r = await fetch(hub + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(35_000) });
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(out.error || `HTTP ${r.status}`);
+    return out;
+  };
+  const { words } = await post('/workers/pair', { code, nonce, host: os.hostname(), name: os.hostname().split('.')[0] });
+  log(`\nCheck that Crewboard shows the same four words, then approve there:\n\n    ${words.join('  ')}\n`);
+  for (;;) {
+    const r = await post('/workers/pair/wait', { code, nonce });
+    if (r.status === 'approved') {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ hub, key: r.key, id: r.id }, null, 2), { mode: 0o600 });
+      log(`Paired as "${r.id}".`);
+      return r.key;
+    }
+    if (r.status !== 'requested') throw new Error(`Pairing ${r.status}`);
+  }
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const arg = (n) => {
     const i = process.argv.indexOf(`--${n}`);
     return i > 0 ? process.argv[i + 1] : process.env[`CREWBOARD_${n.toUpperCase()}`];
   };
-  const hub = arg('hub');
-  const key = arg('key');
-  if (!hub || !key) {
-    console.error('Usage: node worker/worker.js --hub <hub url> --key <machine key> [--capacity 2]');
+  const dir = path.join(os.homedir(), '.crewboard-worker');
+  let saved = {};
+  try {
+    saved = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
+  } catch {}
+  const hub = arg('hub') || saved.hub;
+  let key = arg('key') || (hub === saved.hub ? saved.key : '');
+  if (!hub) {
+    console.error('Usage: node worker/worker.js --hub <hub url> --pair <code>   (first time)\n       node worker/worker.js                                (afterwards)');
     process.exit(1);
   }
   const ctrl = new AbortController();
   process.on('SIGINT', () => ctrl.abort());
   process.on('SIGTERM', () => ctrl.abort());
-  runWorker({ hub, key, capacity: Number(arg('capacity')) || 2, signal: ctrl.signal });
+  (async () => {
+    if (arg('pair')) key = await pairWorker({ hub, code: arg('pair'), dir });
+    if (!key) throw new Error('Not paired yet: run with --pair <code> from Crewboard → Settings → Machines.');
+    await runWorker({ hub, key, capacity: Number(arg('capacity')) || 2, signal: ctrl.signal });
+  })().catch((e) => (console.error(e.message), process.exit(1)));
 }

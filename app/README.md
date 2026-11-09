@@ -81,6 +81,17 @@ Usage → Weekly retro shows the last 7 days: done and created todos, rework rat
 - **Preview** (same Settings, *Preview*, e.g. `npm run dev -- --port {port}`; *Detect* suggests one): the todo's drawer gets a Preview button that starts the dev server in the todo's own worktree on a free port and opens it. At most three run at once; they stop when the todo lands or closes.
 - **Sub-tasks**: an agent that calls the MCP tool `create_todo` while working on a todo creates a sub-task under it (Crewboard passes the todo number to the agent's MCP server). Sub-tasks are limited in depth and number (Settings) and spend from the parent's budget, so delegation can't fan out without bound.
 
+## Reviewing and steering
+
+- **Line comments**: in a todo's Changes tab, click **+** beside any line, write a comment, collect as many as you like, then **Send to agent**: they go back as one message with file and line, and the agent revises.
+- **Steering**: write to an agent while it works and it changes course at once: the running turn stops and a new one starts with your message, in the same Claude session.
+- **Evidence**: agents save proof of their checks (screenshots, test output, API responses) in `.crewboard/evidence/` (kept out of git); Crewboard keeps a copy and shows it in the Evidence tab. Files are served as images or plain text only, in a sandbox.
+- **Addresses**: every page and todo has a URL (`#/inbox`, `#/todo/12`), so Back works and links from notifications open the todo.
+
+## Pairing machines
+
+Settings → Machines → **Pair a machine** gives a one-time code (10 minutes). On the other computer run `node worker/worker.js --hub <hub> --pair <code>`: both screens show the same four words; approve in Crewboard and the worker saves its key. Afterwards `node worker/worker.js` is enough. **Add over SSH** (`user@host`, using your own ssh keys) copies the worker there and keeps one ssh session open that runs it through a reverse tunnel, so no public address or open port is needed.
+
 ## Projects and git
 
 Add a folder under **Projects**. If it is a git repository, each todo gets branch `crewboard/todo-N` in its own worktree, each finished turn is committed there, Review shows the diff stat, and **Done** merges it into the branch your main checkout is on (or **Done without merging** leaves it on the branch). Plain folders are edited in place.

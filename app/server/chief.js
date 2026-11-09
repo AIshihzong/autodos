@@ -142,8 +142,8 @@ export class Chief {
       if (t.phase === 'todo') this.runner.start(t);
       return say(
         cn
-          ? `⏰ 好的，已设为每 ${every.label} 运行一次“${s.title}”，第一轮 #${t.number} 现在开始。可以在“规则”里修改。`
-          : `⏰ Done: “${s.title}” will run every ${every.label}. The first run, #${t.number}, starts now. Change it under Rules.`,
+          ? `好的，已设为每 ${every.label} 运行一次“${s.title}”，第一轮 #${t.number} 现在开始。可以在“规则”里修改。`
+          : `Done: “${s.title}” will run every ${every.label}. The first run, #${t.number}, starts now. Change it under Rules.`,
         { todoIds: [t.id] },
       );
     }
@@ -161,7 +161,7 @@ export class Chief {
           say(`#${t.number}: ${e.message}`);
         }
       }
-      return say(cn ? `✅ 已处理 ${done.join('、')}：有分支的进入合并队列，逐个在最新代码上检查后合并。` : `✅ ${done.join(', ')}: branches are in the merge queue and land one by one after checks pass on the latest code.`);
+      return say(cn ? `已处理 ${done.join('、')}：有分支的进入合并队列，逐个在最新代码上检查后合并。` : `${done.join(', ')}: branches are in the merge queue and land one by one after checks pass on the latest code.`);
     }
     if (/^(status|progress|what'?s going on|进度|状态)\??$/i.test(text.trim())) return say(this.#status(cn));
     if (/^(weekly )?retro(spective)?\b|^(周回顾|每周回顾|回顾|复盘)/i.test(text.trim())) return say(await this.#retro(cn));
@@ -178,8 +178,8 @@ export class Chief {
         plan.reply ||
         (created.length > 1
           ? cn
-            ? `🔀 收到，我拆成了 ${created.length} 个任务并行处理：`
-            : `🔀 On it. I split this into ${created.length} todos running in parallel:`
+            ? `收到，我拆成了 ${created.length} 个任务并行处理：`
+            : `On it. I split this into ${created.length} todos running in parallel:`
           : cn
             ? '收到，已建好任务：'
             : 'On it. Filed it as:');
@@ -274,13 +274,13 @@ Answer with JSON only, no prose and no code fence:
     const ref = `#${t.number} ${t.title}`;
     const cn = zh(t.title);
     const topicId = t.topicId;
-    if (t.phase === 'confirm') this.say(cn ? `📝 ${ref} 的计划写好了，等你确认。` : `📝 ${ref}: plan is ready for you to confirm.`, { todoIds: [t.id], topicId });
-    else if (t.phase === 'review') this.say(cn ? `✅ ${ref} 完成了，等你审核。` : `✅ ${ref} is ready for your review.`, { todoIds: [t.id], topicId });
-    else if (t.phase === 'asking') this.say(cn ? `❓ ${ref} 需要你拍板：${t.question?.text || ''}` : `❓ ${ref} needs your decision: ${t.question?.text || ''}`, { todoIds: [t.id], topicId });
-    else if (t.phase === 'failed') this.say(cn ? `⚠️ ${ref} 失败了：${t.error || ''}` : `⚠️ ${ref} failed: ${t.error || ''}`, { todoIds: [t.id], error: true, topicId });
+    if (t.phase === 'confirm') this.say(cn ? `${ref} 的计划写好了，等你确认。` : `${ref}: plan is ready for you to confirm.`, { todoIds: [t.id], topicId });
+    else if (t.phase === 'review') this.say(cn ? `${ref} 完成了，等你审核。` : `${ref} is ready for your review.`, { todoIds: [t.id], topicId });
+    else if (t.phase === 'asking') this.say(cn ? `${ref} 需要你拍板：${t.question?.text || ''}` : `${ref} needs your decision: ${t.question?.text || ''}`, { todoIds: [t.id], topicId });
+    else if (t.phase === 'failed') this.say(cn ? `${ref} 失败了：${t.error || ''}` : `${ref} failed: ${t.error || ''}`, { todoIds: [t.id], error: true, topicId });
     else if (t.phase === 'done' && from === 'review') {
       const open = this.store.data.todos.filter((x) => !['done', 'closed'].includes(x.phase)).length;
-      if (!open) this.say(zh(t.title) ? '🚀 全部任务都完成了。' : '🚀 Everything is done.', { topicId });
+      if (!open) this.say(zh(t.title) ? '全部任务都完成了。' : 'Everything is done.', { topicId });
     }
   }
 }

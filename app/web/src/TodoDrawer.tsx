@@ -6,9 +6,20 @@ import { Dict, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
 
 /** Unified diff, one collapsible block per file. */
-function DiffView({ diff }: { diff: string }) {
+export interface LineComment { file: string; line: number; code: string; text: string }
+
+/** Unified diff, one collapsible block per file; click a line to leave a comment for the agent. */
+function DiffView({ diff, comments, setComments }: { diff: string; comments: LineComment[]; setComments: (c: LineComment[]) => void }) {
+  const t = useT();
   const files = diff.split(/^(?=diff --git )/m).filter((f) => f.startsWith('diff --git'));
   const [closed, setClosed] = useState<Record<number, boolean>>({});
+  const [editing, setEditing] = useState<{ file: string; line: number; code: string } | null>(null);
+  const [draft, setDraft] = useState('');
+  const save = () => {
+    if (editing && draft.trim()) setComments([...comments, { ...editing, text: draft.trim() }]);
+    setEditing(null);
+    setDraft('');
+  };
   return (
     <div className="diff">
       {files.map((f, i) => {
@@ -17,26 +28,105 @@ function DiffView({ diff }: { diff: string }) {
         const add = lines.filter((l) => l.startsWith('+') && !l.startsWith('+++')).length;
         const del = lines.filter((l) => l.startsWith('-') && !l.startsWith('---')).length;
         const body = lines.slice(lines.findIndex((l) => l.startsWith('@@')));
+        // Track the new-file line number so a comment points at the code as it is now.
+        let newLine = 0;
+        const rows = body.map((l) => {
+          const h = l.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
+          if (h) {
+            newLine = Number(h[1]) - 1;
+            return { l, n: 0, kind: 'hunk' };
+          }
+          if (l.startsWith('-')) return { l, n: newLine || 1, kind: 'rem' };
+          newLine += 1;
+          return { l, n: newLine, kind: l.startsWith('+') ? 'ins' : '' };
+        });
         return (
           <div key={i} className="diff-file">
-            <button className="diff-head" onClick={() => setClosed((c) => ({ ...c, [i]: !c[i] }))}>
+            <button className="diff-head" onClick={() => setClosed((c) => ({ ...c, [i]: !c[i] }))} aria-expanded={!closed[i]}>
               <span className="muted">{closed[i] ? '▸' : '▾'}</span>
               <span className="mono grow ellipsis">{name}</span>
               <span className="add">+{add}</span>
               <span className="del">−{del}</span>
             </button>
             {!closed[i] && (
-              <pre className="diff-body">
-                {body.map((l, j) => (
-                  <div key={j} className={l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'ins' : l.startsWith('-') ? 'rem' : ''}>
-                    {l || ' '}
-                  </div>
-                ))}
-              </pre>
+              <div className="diff-body" role="table">
+                {rows.map((r, j) => {
+                  const here = comments.filter((c) => c.file === name && c.line === r.n && r.kind !== 'hunk' && c.code === r.l);
+                  const isEditing = editing && editing.file === name && editing.line === r.n && editing.code === r.l;
+                  return (
+                    <div key={j}>
+                      <div className={`diff-line ${r.kind}`}>
+                        <span className="ln">{r.kind === 'hunk' ? '' : r.n}</span>
+                        <span className="code">{r.l || ' '}</span>
+                        {r.kind !== 'hunk' && (
+                          <button className="add-comment" aria-label={`${t.comment} ${name}:${r.n}`} onClick={() => (setEditing({ file: name, line: r.n, code: r.l }), setDraft(''))}>
+                            +
+                          </button>
+                        )}
+                      </div>
+                      {here.map((c, k) => (
+                        <div key={k} className="line-comment">
+                          <span className="grow">{c.text}</span>
+                          <button className="icon-btn small" aria-label={t.delete} onClick={() => setComments(comments.filter((x) => x !== c))}>
+                            <Icon name="x" size={12} />
+                          </button>
+                        </div>
+                      ))}
+                      {isEditing && (
+                        <div className="line-comment editing">
+                          <textarea
+                            autoFocus
+                            rows={2}
+                            value={draft}
+                            placeholder={t.comment}
+                            onChange={(e) => setDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) (e.preventDefault(), save());
+                              if (e.key === 'Escape') (e.stopPropagation(), setEditing(null));
+                            }}
+                          />
+                          <div className="row-inline">
+                            <button className="btn small ghost" onClick={() => setEditing(null)}>
+                              {t.cancel}
+                            </button>
+                            <button className="btn small" disabled={!draft.trim()} onClick={save}>
+                              {t.addComment}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** Files the agent saved as proof. Images show inline; text opens in a new tab as plain text. */
+function Evidence({ todo }: { todo: Todo }) {
+  const files = (todo as any).evidence as { name: string; size: number; kind: string }[];
+  const url = (n: string) => `/api/todos/${todo.number}/evidence/${encodeURIComponent(n)}`;
+  return (
+    <div className="evidence">
+      {files.map((f) =>
+        f.kind === 'image' ? (
+          <a key={f.name} className="ev-image" href={url(f.name)} target="_blank" rel="noreferrer">
+            <img src={url(f.name)} alt={f.name} loading="lazy" />
+            <span className="tiny muted ellipsis">{f.name}</span>
+          </a>
+        ) : (
+          <a key={f.name} className="ev-file" href={url(f.name)} target="_blank" rel="noreferrer">
+            <Icon name="file" size={14} />
+            <span className="grow ellipsis">{f.name}</span>
+            <span className="tiny muted">{f.size < 1024 ? `${f.size} B` : `${Math.round(f.size / 1024)} KB`}</span>
+          </a>
+        ),
+      )}
     </div>
   );
 }
@@ -196,8 +286,18 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
   const [reply, setReply] = useState('');
   const [error, setError] = useState('');
   const [title, setTitle] = useState(todo?.title || '');
-  const [tab, setTab] = useState<'thread' | 'changes'>('thread');
+  const [tab, setTab] = useState<'thread' | 'changes' | 'evidence'>('thread');
+  const [comments, setComments] = useState<LineComment[]>([]);
+  useEffect(() => setComments([]), [todo?.id]);
+  const sendComments = () =>
+    run(async () => {
+      const body = comments.map((c, i) => `${i + 1}. ${c.file}:${c.line}\n   > ${c.code.slice(0, 200)}\n   ${c.text}`).join('\n\n');
+      await actions.reply(todo!.id, `Review comments on the change:\n\n${body}`);
+      setComments([]);
+      setTab('thread');
+    });
   const [note, setNote] = useState('');
+  const [pending, setPending] = useState(false);
   const list = useRef<HTMLDivElement>(null);
 
   useEffect(() => setTitle(todo?.title || ''), [todo?.id, todo?.title]);
@@ -219,10 +319,13 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
 
   const run = async (fn: () => Promise<unknown>) => {
     setError('');
+    setPending(true);
     try {
       await fn();
     } catch (e: any) {
       setError(e.message);
+    } finally {
+      setPending(false);
     }
   };
   const act = (a: string, extra?: Record<string, unknown>) => run(() => actions.act(todo.id, a, extra));
@@ -279,7 +382,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
           </label>
         </div>
 
-        <div className="drawer-actions">
+        <div className={`drawer-actions ${pending ? 'pending' : ''}`} aria-busy={pending}>
           {todo.phase === 'todo' && (
             <>
               <button className="btn primary" onClick={() => act('start', { mode: 'run' })}>
@@ -336,26 +439,54 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
             </button>
           )}
         </div>
-        {error && <div className="error-line pad-x">{error}</div>}
+        {error && (
+          <div className="error-line pad-x" role="alert">
+            {error}
+          </div>
+        )}
         {todo.phase === 'asking' && todo.question && <QuestionCard todo={todo} />}
         {todo.phase === 'merging' && (
           <div className="merge-note small">
             <span className="spinner" /> {t.mergeQueue}: {Math.max(1, state.todos.filter((x) => x.phase === 'merging' && x.projectId === todo.projectId && ((x as any).mergeQueuedAt || '') <= ((todo as any).mergeQueuedAt || '')).length)} / {state.todos.filter((x) => x.phase === 'merging' && x.projectId === todo.projectId).length} {t.inQueue}
           </div>
         )}
-        {todo.diff && (
+        {(todo.diff || (todo as any).evidence?.length > 0) && (
           <div className="seg drawer-tabs">
             <button className={tab === 'thread' ? 'on' : ''} onClick={() => setTab('thread')}>
               {t.conversation}
             </button>
-            <button className={tab === 'changes' ? 'on' : ''} onClick={() => setTab('changes')}>
-              {t.changes} · {(todo.diff.match(/^diff --git /gm) || []).length}
-            </button>
+            {todo.diff && (
+              <button className={tab === 'changes' ? 'on' : ''} onClick={() => setTab('changes')}>
+                {t.changes} · {(todo.diff.match(/^diff --git /gm) || []).length}
+              </button>
+            )}
+            {(todo as any).evidence?.length > 0 && (
+              <button className={tab === 'evidence' ? 'on' : ''} onClick={() => setTab('evidence')}>
+                {t.evidence} · {(todo as any).evidence.length}
+              </button>
+            )}
           </div>
         )}
-        {tab === 'changes' && todo.diff ? (
+        {tab === 'evidence' && (todo as any).evidence?.length ? (
           <div className="thread">
-            <DiffView diff={todo.diff} />
+            <Evidence todo={todo} />
+          </div>
+        ) : tab === 'changes' && todo.diff ? (
+          <div className="thread">
+            {comments.length > 0 && (
+              <div className="comment-bar">
+                <span className="grow">
+                  {comments.length} {t.commentsPending}
+                </span>
+                <button className="btn small ghost" onClick={() => setComments([])}>
+                  {t.discard}
+                </button>
+                <button className="btn small primary" onClick={sendComments}>
+                  {t.sendToAgent}
+                </button>
+              </div>
+            )}
+            <DiffView diff={todo.diff} comments={comments} setComments={setComments} />
           </div>
         ) : (
         <div className="thread" ref={list}>
@@ -440,7 +571,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
           <textarea
             rows={2}
             value={reply}
-            placeholder={t.replyPlaceholder}
+            placeholder={running ? t.steerPlaceholder : t.replyPlaceholder}
             onChange={(e) => setReply(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {

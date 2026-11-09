@@ -515,3 +515,66 @@ test('pull requests: Done opens a PR, CI failure goes back to the agent, the fix
     process.env.PATH = oldPath;
   }
 });
+
+test('steering: a message during a run redirects it at once and the next turn carries the message', async () => {
+  const { body: t } = await call('POST', '/todos', { title: 'Steer me', projectId: null, start: true });
+  await waitFor(async () => (await phaseOf(t.number)) === 'building');
+  await new Promise((r) => setTimeout(r, 300));
+  await call('POST', `/todos/${t.number}/messages`, { text: 'Use the blue button instead' });
+  const x = await waitFor(async () => {
+    const y = (await call('GET', `/todos/${t.number}`)).body;
+    return y.messages.some((m) => m.kind === 'steer') && y;
+  });
+  assert.ok(x);
+  await waitFor(async () => (await phaseOf(t.number)) === 'review', 20000);
+  const done = (await call('GET', `/todos/${t.number}`)).body;
+  assert.ok(!done.messages.some((m) => m.pending), 'the steering message was used by the next turn');
+});
+
+test('evidence: files the agent saves in .crewboard/evidence are kept and served safely', async () => {
+  const { runtimes } = await import('./runtimes.js');
+  const orig = runtimes.demo.run;
+  runtimes.demo.run = async (o) => {
+    if (o.kind === 'build') {
+      fs.writeFileSync(path.join(o.cwd, '.crewboard', 'evidence', 'test-output.txt'), '12 passed');
+      fs.writeFileSync(path.join(o.cwd, '.crewboard', 'evidence', 'page.html'), '<script>alert(1)</script>');
+    }
+    return orig(o);
+  };
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Prove it', projectId: null, start: true });
+    await waitFor(async () => (await phaseOf(t.number)) === 'review', 20000);
+    const x = (await call('GET', `/todos/${t.number}`)).body;
+    assert.deepEqual(x.evidence.map((e) => e.name).sort(), ['page.html', 'test-output.txt']);
+    const r = await fetch(`${base}/api/todos/${t.number}/evidence/test-output.txt`);
+    assert.equal(await r.text(), '12 passed');
+    const h = await fetch(`${base}/api/todos/${t.number}/evidence/page.html`);
+    assert.match(h.headers.get('content-type'), /text\/plain/, 'never served as HTML');
+    assert.match(h.headers.get('content-security-policy'), /sandbox/);
+    assert.equal((await fetch(`${base}/api/todos/${t.number}/evidence/..%2F..%2Fdb.json`)).status, 404, 'no path escape');
+  } finally {
+    runtimes.demo.run = orig;
+  }
+});
+
+test('machine pairing: a one-time code, the same four words on both ends, approval, then the key is saved', async () => {
+  const { pairWorker } = await import('../worker/worker.js');
+  const { body: pair } = await call('POST', '/workers/pair', {});
+  assert.match(pair.code, /^[A-Z2-9]{8}$/);
+  const dir = path.join(tmp, 'pair-home');
+  let shown = '';
+  const paired = pairWorker({ hub: base, code: pair.code, dir, log: (s) => (shown += s) });
+  const req = await waitFor(async () => (await call('GET', '/state')).body.pairings.find((p) => p.code === pair.code));
+  assert.equal(req.words.length, 4);
+  await waitFor(async () => shown.includes(req.words.join('  ')));
+  // A second use of the same code is refused.
+  const again = await fetch(`${base}/workers/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: pair.code, nonce: 'x' }) });
+  assert.equal(again.status, 404);
+  const { body: ok } = await call('POST', '/workers/approve', { code: pair.code, name: 'studio' });
+  const key = await paired;
+  assert.equal(ok.id, 'studio');
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
+  assert.equal(saved.key, key);
+  const poll = await fetch(`${base}/workers/poll?wait=10`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: '{}' });
+  assert.equal(poll.status, 200, 'the paired key works');
+});

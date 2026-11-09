@@ -90,13 +90,13 @@ export function attachChannels(store, runner) {
     const head = `#${t.number} ${t.title}`;
     switch (t.phase) {
       case 'asking':
-        return `❓ ${head}\n${t.question?.text || ''}${t.question?.options?.length ? '\n' + t.question.options.map((o, i) => `${i + 1}. ${o}`).join('\n') : ''}${url}`;
+        return `${head}\n${t.question?.text || ''}${t.question?.options?.length ? '\n' + t.question.options.map((o, i) => `${i + 1}. ${o}`).join('\n') : ''}${url}`;
       case 'confirm':
-        return `📝 ${head}: plan ready to confirm${url}`;
+        return `${head}: plan ready to confirm${url}`;
       case 'review':
-        return `✅ ${head}: ready for review${t.checks ? (t.checks.passed ? ' · checks passed' : ' · checks failing') : ''}${url}`;
+        return `${head}: ready for review${t.checks ? (t.checks.passed ? ' · checks passed' : ' · checks failing') : ''}${url}`;
       case 'failed':
-        return `⚠️ ${head} failed: ${t.error || ''}${url}`;
+        return `${head} failed: ${t.error || ''}${url}`;
       default:
         return null;
     }

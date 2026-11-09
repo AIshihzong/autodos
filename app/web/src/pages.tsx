@@ -857,9 +857,9 @@ function CopyLine({ text }: { text: string }) {
 function MachinesPanel({ state }: { state: State }) {
   const t = useT();
   const lang = useLang();
-  const [name, setName] = useState('');
-  const [cap, setCap] = useState(2);
-  const [made, setMade] = useState<{ id: string; key: string } | null>(null);
+  const [code, setCode] = useState('');
+  const [ssh, setSsh] = useState('');
+  const [busy, setBusy] = useState(false);
   const { error, guard } = useError();
   const hub = state.settings.publicUrl?.replace(/\/$/, '') || 'http://localhost:4747';
   return (
@@ -876,38 +876,65 @@ function MachinesPanel({ state }: { state: State }) {
               {w.runtimes?.length ? ` · ${w.runtimes.join(', ')}` : ''}
               {w.running || w.queued ? ` · ${w.running} ▶ ${w.queued} …` : ''}
               {!w.online && w.lastSeen ? ` · ${ago(w.lastSeen, lang)}` : ''}
+              {(w as any).ssh ? ` · ssh ${(w as any).ssh}` : ''}
+              {(w as any).sshError ? ` · ${(w as any).sshError}` : ''}
             </span>
           </span>
           <span className="inline-row" style={{ gap: 6 }}>
             {t.capacity}
             <input type="number" min={1} max={20} defaultValue={w.capacity} onBlur={(e) => actions.updateWorker(w.id, Number(e.target.value))} style={{ width: 60 }} />
-            <button className="icon-btn" title={t.delete} onClick={guard(() => actions.deleteWorker(w.id))}>
+            <button className="icon-btn" title={t.delete} aria-label={`${t.delete} ${w.name}`} onClick={guard(() => actions.deleteWorker(w.id))}>
               <Icon name="trash" size={14} />
             </button>
           </span>
         </div>
       ))}
-      <form
-        className="channel-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          guard(async () => {
-            setMade(await actions.addWorker(name.trim(), cap));
-            setName('');
-          })();
-        }}
-      >
-        <input placeholder={t.machineName} value={name} onChange={(e) => setName(e.target.value)} />
-        <input type="number" min={1} max={20} value={cap} onChange={(e) => setCap(Number(e.target.value))} style={{ maxWidth: 80, minWidth: 0 }} />
-        <button className="btn primary" disabled={!/^[\w.-]+$/.test(name.trim())}>
-          <Icon name="plus" size={13} /> {t.addMachine}
+      {state.pairings.map((p) => (
+        <div key={p.code} className="row-card key-card pairing">
+          <span className="small">
+            {p.host || p.name} · {t.pairCheck}
+          </span>
+          <strong className="pair-words">{p.words.join('  ')}</strong>
+          <div className="row-inline">
+            <span className="grow" />
+            <button className="btn small ghost" onClick={guard(() => actions.rejectPairing(p.code))}>
+              {t.reject}
+            </button>
+            <button className="btn small primary" onClick={guard(() => actions.approvePairing(p.code))}>
+              {t.approve}
+            </button>
+          </div>
+        </div>
+      ))}
+      <div className="channel-form">
+        <button type="button" className="btn" onClick={guard(async () => setCode((await actions.pairWorker()).code))}>
+          <Icon name="plus" size={13} /> {t.pairMachine}
         </button>
-      </form>
+        <form
+          className="inline-row grow"
+          onSubmit={(e) => {
+            e.preventDefault();
+            guard(async () => {
+              setBusy(true);
+              try {
+                await actions.sshWorker(ssh.trim());
+                setSsh('');
+              } finally {
+                setBusy(false);
+              }
+            })();
+          }}
+        >
+          <input className="grow" placeholder={t.sshTarget} value={ssh} onChange={(e) => setSsh(e.target.value)} aria-label={t.sshTarget} />
+          <button className="btn" disabled={busy || !/^[\w.@-]+$/.test(ssh.trim())}>
+            {busy ? <span className="spinner" /> : null} {t.addOverSsh}
+          </button>
+        </form>
+      </div>
       {error && <div className="error-line">{error}</div>}
-      {made && (
-        <div className="row-card key-card">
-          <strong>{t.keyOnce}</strong>
-          <CopyLine text={`node worker/worker.js --hub ${hub} --key ${made.key}`} />
+      {code && (
+        <div className="row-card">
+          <CopyLine text={`node worker/worker.js --hub ${hub} --pair ${code}`} />
         </div>
       )}
     </>

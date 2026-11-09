@@ -4,6 +4,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { id, now } from './store.js';
 import { runtimes, resolveRuntime, detectRuntimes } from './runtimes.js';
+import { prepareEvidence, collectEvidence } from './evidence.js';
 import { runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock, changedFiles, autoFixable } from './quality.js';
 import { ensureWorktree, commitAll, mergeBranch, removeWorktree, diffStat, diffText, git } from './git.js';
 
@@ -95,6 +96,14 @@ export class Runner extends EventEmitter {
   /** A message from the person. At a gate it triggers a revision turn; otherwise it waits for the next turn. */
   reply(t, text) {
     this.addMessage(t, 'user', text, { pending: true });
+    const ctrl = this.running.get(t.id);
+    if (ctrl && this.store.data.settings.steer !== false && ['planning', 'building'].includes(t.phase)) {
+      // Steering: stop this turn now and start the next one with the message, in the same session.
+      ctrl.steer = true;
+      ctrl.abort();
+      this.store.changed();
+      return;
+    }
     if (!this.busy(t) && ['confirm', 'review', 'failed', 'asking'].includes(t.phase)) {
       t.revision = t.phase === 'confirm' || (t.phase === 'asking' && t.mode === 'plan' && !t.planApproved) ? 'plan' : 'build';
       t.question = null;
@@ -312,6 +321,7 @@ export class Runner extends EventEmitter {
     };
     try {
       const cwd = await this.#workdir(t);
+      prepareEvidence(cwd);
       stopped();
       this.#armBudget(t, ctrl);
       const prompt = this.#prompt(t, agent, kind, pending, runtimeId);
@@ -330,6 +340,7 @@ export class Runner extends EventEmitter {
       } else {
         this.addMessage(t, 'agent', res.text || '(no summary)', { agentId: agent?.id, durationMs: Date.now() - started });
         await this.#qualityGates(t, { agent, runtimeId, cwd, ctrl });
+        t.evidence = collectEvidence(cwd, path.join(this.store.dir, 'evidence', t.id));
         const project = this.store.project(t.projectId);
         stopped();
         if (t.worktree && project) {
@@ -353,7 +364,12 @@ export class Runner extends EventEmitter {
     } catch (e) {
       t.live = '';
       t.stage = null;
-      if (ctrl.overBudget && !ctrl.userStopped) {
+      if (ctrl.steer && !ctrl.userStopped && !ctrl.overBudget) {
+        // Redirected by the person: run again right away with their message.
+        t.revision = kind;
+        this.addMessage(t, 'system', 'Redirected.', { kind: 'steer' });
+        this.setPhase(t, 'queued');
+      } else if (ctrl.overBudget && !ctrl.userStopped) {
         t.error = ctrl.overBudget;
         this.addMessage(t, 'system', ctrl.overBudget, { error: true, budget: true });
         this.setPhase(t, 'failed');
@@ -396,6 +412,7 @@ export class Runner extends EventEmitter {
       title: t.title,
       sessionId: runtimeId === 'claude' && !fresh && !t.sessionMachine ? t.sessionId : null,
       model: kind === 'review' ? '' : agent?.model,
+      onSession: fresh ? undefined : (id) => ((t.sessionId = id), (t.sessionMachine = '')),
       // Lets the Crewboard MCP server inside the agent know which todo it works for (delegation limits).
       env: this.hubUrl && kind !== 'review' ? { CREWBOARD_TODO: String(t.number), CREWBOARD_URL: this.hubUrl } : undefined,
       signal: ctrl.signal,
@@ -653,7 +670,7 @@ export class Runner extends EventEmitter {
       if (t.plan && t.planApproved) parts.push(`Carry out this approved plan:\n${t.plan}`);
       if (notes) parts.push(`Notes from the person:\n${notes}`);
       parts.push(
-        'Do the work in the current directory. If the request leaves something open, pick a sensible default instead of stopping to ask. Only when a choice is genuinely the person\'s (it changes what they get and cannot be undone or guessed), stop and end your reply with a block ```ask\nquestion: <one question>\n- <option 1>\n- <option 2>\n``` and nothing after it. When finished, reply in the language the task is written in with: a short summary of what you changed, how you checked it, and any assumptions you made that the person may want to change.',
+        'Do the work in the current directory. When you check your work by running or looking at something, save the proof (a screenshot, the test output, an API response) as files in .crewboard/evidence/; the person sees them, and the folder is kept out of git. If the request leaves something open, pick a sensible default instead of stopping to ask. Only when a choice is genuinely the person\'s (it changes what they get and cannot be undone or guessed), stop and end your reply with a block ```ask\nquestion: <one question>\n- <option 1>\n- <option 2>\n``` and nothing after it. When finished, reply in the language the task is written in with: a short summary of what you changed, how you checked it, and any assumptions you made that the person may want to change.',
       );
     }
     return parts.filter(Boolean).join('\n\n');

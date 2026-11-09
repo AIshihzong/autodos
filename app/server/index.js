@@ -16,6 +16,7 @@ import { Workers } from './workers.js';
 import { retroStats } from './retro.js';
 import { Previews, detectPreview } from './preview.js';
 import { Delivery } from './github.js';
+import { serveEvidence } from './evidence.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(here, '..', 'dist');
@@ -70,6 +71,7 @@ export function createApp({ dataDir } = {}) {
       mcpPath: path.join(here, '..', 'mcp', 'server.js'),
       chiefBusy: chief.busy,
       workers: workers.list(),
+      pairings: workers.pairingsView(),
       previews: previews.list(),
       rules: d.rules,
       sources: d.sources.map(({ keyHash, secret, seen, ...s }) => ({ ...s, hasKey: !!(keyHash || secret) })),
@@ -369,6 +371,17 @@ export function createApp({ dataDir } = {}) {
     }
     if (res === 'workers') {
       const d = store.data;
+      if (method === 'POST' && rid === 'pair') {
+        const p = workers.newPairing({ name: body.name });
+        return { code: p.code, expiresAt: new Date(p.expires).toISOString() };
+      }
+      if (method === 'POST' && rid === 'ssh') {
+        return await workers.addSsh(String(body.target || '').trim(), Number(new URL(runner.hubUrl).port)).catch((e) => {
+          throw new HttpError(400, e.message);
+        });
+      }
+      if (method === 'POST' && rid === 'approve') return { id: workers.approvePairing(String(body.code), body.name) };
+      if (method === 'POST' && rid === 'reject') return (workers.rejectPairing(String(body.code)), { ok: true });
       if (method === 'POST' && !rid) {
         const name = String(body.name || '').trim().slice(0, 40);
         if (!/^[\w.-]+$/.test(name)) throw new HttpError(400, 'Name the machine with letters, digits, "-" or "."');
@@ -492,6 +505,23 @@ export function createApp({ dataDir } = {}) {
   /** Remote machines: key-authenticated, so (like /hooks) reachable through a tunnel. */
   async function workerApi(req, res, url) {
     const reply = (status, obj) => (res.writeHead(status, { 'Content-Type': 'application/json' }), res.end(JSON.stringify(obj)));
+    // Pairing happens before the machine has a key: a one-time code, then the person approves.
+    if (url.pathname === '/workers/pair' || url.pathname === '/workers/pair/wait') {
+      let raw = '';
+      for await (const c of req) {
+        raw += c;
+        if (raw.length > 10_000) return reply(413, { error: 'Too large' });
+      }
+      let b = {};
+      try {
+        b = JSON.parse(raw || '{}');
+      } catch {}
+      if (url.pathname === '/workers/pair') {
+        const out = workers.requestPairing(b.code, b.nonce, b);
+        return out ? reply(200, out) : reply(404, { error: 'Unknown or expired code' });
+      }
+      return reply(200, await workers.waitPairing(b.code, b.nonce));
+    }
     const w = workers.auth(req.headers.authorization);
     if (!w) return reply(401, { error: 'Bad machine key' });
     if (req.method !== 'POST') return reply(405, { error: 'POST only' });
@@ -545,6 +575,12 @@ export function createApp({ dataDir } = {}) {
       req.on('close', () => (clients.delete(res), clearInterval(ping)));
       return;
     }
+    const ev = req.method === 'GET' && url.pathname.match(/^\/api\/todos\/([\w#]+)\/evidence\/([^/]+)$/);
+    if (ev) {
+      const t = store.todo(decodeURIComponent(ev[1]));
+      if (!t) return res.writeHead(404), res.end();
+      return serveEvidence(res, path.join(store.dir, 'evidence', t.id), decodeURIComponent(ev[2]));
+    }
     if (url.pathname.startsWith('/api/')) {
       let body = {};
       try {
@@ -586,10 +622,11 @@ export function createApp({ dataDir } = {}) {
   server.on('close', () => {
     previews.stopAll();
     delivery.close();
+    workers.close();
     rules.close();
     store.flush();
   });
-  return { server, store, runner, chief, delivery, previews };
+  return { server, store, runner, chief, delivery, previews, workers };
 }
 
 export function startServer({ port = Number(process.env.PORT) || 4747, host = '127.0.0.1', dataDir } = {}) {
@@ -598,6 +635,7 @@ export function startServer({ port = Number(process.env.PORT) || 4747, host = '1
     app.server.once('error', reject);
     app.server.listen(port, host, () => {
       app.runner.hubUrl = `http://127.0.0.1:${app.server.address().port}`;
+      app.workers.hubPort = app.server.address().port;
       resolve({ ...app, port: app.server.address().port });
     });
   });
