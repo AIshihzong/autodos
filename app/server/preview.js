@@ -49,10 +49,12 @@ export class Previews {
     return [...this.live.entries()].map(([todoId, p]) => ({ todoId, url: p.url, port: p.port, startedAt: p.startedAt, ready: p.ready }));
   }
 
-  async start(t, project) {
+  async start(t, project, requireWorktree = true) {
     const command = (project?.preview || '').trim();
     if (!command) throw new Error('Set a preview command for this project first (Projects → the project → Settings).');
-    const cwd = t.worktree && fs.existsSync(t.worktree) ? t.worktree : project.path;
+    const hasWorktree = t.worktree && fs.existsSync(t.worktree);
+    if (project.git && requireWorktree && !hasWorktree) throw new Error('This todo has no worktree yet, so there is nothing of its own to preview. Run it first.');
+    const cwd = hasWorktree ? t.worktree : project.path;
     this.stop(t.id);
     // Keep a few running at most; the oldest goes first.
     while (this.live.size >= MAX_LIVE) this.stop([...this.live.entries()].sort((a, b) => a[1].startedAt.localeCompare(b[1].startedAt))[0][0]);

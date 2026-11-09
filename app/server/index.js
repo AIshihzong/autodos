@@ -252,6 +252,7 @@ export function createApp({ dataDir } = {}) {
         return t;
       }
       if (method === 'DELETE' && !sub) {
+        previews.stop(t.id);
         runner.stop(t);
         store.data.todos = store.data.todos.filter((x) => x !== t);
         store.changed();
@@ -259,7 +260,7 @@ export function createApp({ dataDir } = {}) {
       }
       if (sub === 'preview') {
         if (method === 'POST') {
-          const out = await previews.start(t, store.project(t.projectId)).catch((e) => {
+          const out = await previews.start(t, store.project(t.projectId), store.data.settings.useWorktrees !== false).catch((e) => {
             throw new HttpError(400, e.message);
           });
           store.changed();

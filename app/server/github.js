@@ -32,6 +32,12 @@ export function prFeedback(view, seen = []) {
     if (known.has(key)) continue;
     items.push({ key, text: `Review by ${r.author?.login || 'someone'} (${String(r.state || '').toLowerCase().replace('_', ' ')}):\n${r.body || ''}` });
   }
+  for (const c of view.reviewComments || []) {
+    if (!c.body?.trim()) continue;
+    const key = `line:${c.id}`;
+    if (known.has(key)) continue;
+    items.push({ key, text: `Comment by ${c.user?.login || 'someone'} on ${c.path}${c.line || c.original_line ? `:${c.line || c.original_line}` : ''}:\n${c.body}` });
+  }
   for (const c of view.comments || []) {
     if (!c.body?.trim()) continue;
     const key = `comment:${c.id || `${c.author?.login}:${c.createdAt}`}`;
@@ -61,6 +67,14 @@ export class Delivery {
     await commitAll(t.worktree, `#${t.number} ${t.title}`);
     const remoteSha = (await git(t.worktree, ['ls-remote', 'origin', `refs/heads/${t.branch}`]).catch(() => '')).split(/\s+/)[0] || '';
     await git(t.worktree, ['push', `--force-with-lease=refs/heads/${t.branch}:${remoteSha}`, 'origin', `HEAD:refs/heads/${t.branch}`]);
+    if (t.pr) {
+      // A PR that was closed or already merged can't take this work: open a fresh one.
+      const state = JSON.parse(await gh(project.path, ['pr', 'view', String(t.pr.number), '--json', 'state'])).state;
+      if (state !== 'OPEN') {
+        this.runner.addMessage(t, 'system', `${t.pr.url} is ${String(state).toLowerCase()}; opening a new pull request.`);
+        t.pr = null;
+      }
+    }
     if (!t.pr) {
       const body = [
         t.description || '',
@@ -91,6 +105,8 @@ export class Delivery {
       const project = this.store.project(t.projectId);
       if (!project) return;
       const view = JSON.parse(await gh(project.path, ['pr', 'view', String(t.pr.number), '--json', 'state,url,reviews,comments,statusCheckRollup']));
+      // Comments on code lines live in a different API than the conversation.
+      view.reviewComments = await gh(project.path, ['api', `repos/{owner}/{repo}/pulls/${t.pr.number}/comments`]).then((x) => JSON.parse(x || '[]'), () => []);
       t.pr.state = view.state;
       t.prError = null;
       if (t.phase !== 'shipping') return;

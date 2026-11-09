@@ -61,6 +61,13 @@ export class Runner extends EventEmitter {
 
   // ---------- user actions ----------
 
+  /** The person gave it another go: a fresh budget for the whole tree it belongs to. */
+  renewBudget(t) {
+    t.budgetFrom = now();
+    const root = t.budgetRoot && this.store.todo(t.budgetRoot);
+    if (root) root.budgetFrom = t.budgetFrom;
+  }
+
   /** True while an agent turn for this todo is in flight (including one that is still shutting down). */
   busy(t) {
     return this.running.has(t.id) || t.phase === 'queued' || t.phase === 'merging' || !!t.completing;
@@ -70,7 +77,7 @@ export class Runner extends EventEmitter {
     if (this.busy(t)) throw new Error('This todo is already queued or running');
     if (mode) t.mode = mode;
     t.error = null;
-    t.budgetFrom = now();
+    this.renewBudget(t);
     this.setPhase(t, 'queued');
     this.store.changed();
     this.pump();
@@ -79,7 +86,7 @@ export class Runner extends EventEmitter {
   confirm(t) {
     if (t.phase !== 'confirm' || this.busy(t)) throw new Error('Only a todo waiting at Confirm can be confirmed');
     t.planApproved = true;
-    t.budgetFrom = now();
+    this.renewBudget(t);
     this.setPhase(t, 'queued');
     this.store.changed();
     this.pump();
@@ -91,7 +98,7 @@ export class Runner extends EventEmitter {
     if (!this.busy(t) && ['confirm', 'review', 'failed', 'asking'].includes(t.phase)) {
       t.revision = t.phase === 'confirm' || (t.phase === 'asking' && t.mode === 'plan' && !t.planApproved) ? 'plan' : 'build';
       t.question = null;
-      t.budgetFrom = now();
+      this.renewBudget(t);
       this.setPhase(t, 'queued');
       this.pump();
     } else if (!this.busy(t) && t.phase === 'todo' && this.store.data.settings.autoStart) {
@@ -257,7 +264,7 @@ export class Runner extends EventEmitter {
       this.addMessage(t, 'system', `${reason}. Sent back to the agent to merge ${base} and resolve the conflicts.`, { error: true });
       this.addMessage(t, 'system', `Before this can land, run \`git merge ${base}\` in this worktree, resolve every conflict keeping the intent of both sides, make sure no conflict markers remain, and commit. Then summarize how you resolved them.`, { pending: true, hidden: true });
       t.revision = 'build';
-      t.budgetFrom = now();
+      this.renewBudget(t);
       this.setPhase(t, 'queued');
       this.pump();
     } else {
@@ -334,11 +341,13 @@ export class Runner extends EventEmitter {
         stopped();
         if (t.pr && t.prFeedback && this.delivery && t.pr.state !== 'MERGED') {
           // This turn answered PR feedback: push it straight back to the open pull request.
-          t.prFeedback = false;
-          await this.delivery.ship(t).catch((e) => {
-            this.addMessage(t, 'system', `Could not push to the pull request: ${e.message}`, { error: true });
-            this.setPhase(t, 'review');
-          });
+          await this.delivery.ship(t).then(
+            () => (t.prFeedback = false),
+            (e) => {
+              this.addMessage(t, 'system', `Could not push to the pull request: ${e.message}`, { error: true });
+              this.setPhase(t, 'review');
+            },
+          );
         } else this.setPhase(t, 'review');
       }
     } catch (e) {
@@ -439,7 +448,7 @@ export class Runner extends EventEmitter {
     this.store.flush();
     const res = await this.workers.run(
       machine,
-      { todo: t.number, title: t.title, runtimeId, kind, prompt, model: model || '', sessionId: fresh ? null : sameMachineSession, repo, branch: t.branch, base, startSha: pushedSha, settings: { claudePermissionMode: this.store.data.settings.claudePermissionMode } },
+      { todo: t.number, title: t.title, runtimeId, kind, prompt, model: model || '', sessionId: fresh ? null : sameMachineSession, repo, branch: t.branch, base, startSha: pushedSha, env: kind === 'review' ? null : { CREWBOARD_TODO: String(t.number), CREWBOARD_URL: (this.store.data.settings.publicUrl || this.hubUrl || '').replace(/\/$/, '') }, settings: { claudePermissionMode: this.store.data.settings.claudePermissionMode } },
       {
         signal: ctrl.signal,
         onText: (chunk) => {

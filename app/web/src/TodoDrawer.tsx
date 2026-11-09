@@ -307,7 +307,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
               )}
             </>
           )}
-          {project?.preview && !running && !['done', 'closed', 'merging'].includes(todo.phase) && (
+          {project?.preview && !running && (!project.git || todo.worktree || state.settings.useWorktrees === false) && !['done', 'closed', 'merging'].includes(todo.phase) && (
             <PreviewButton todo={todo} live={state.previews.find((p) => p.todoId === todo.id)} onError={setError} />
           )}
           {todo.pr && (

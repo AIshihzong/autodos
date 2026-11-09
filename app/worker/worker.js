@@ -87,6 +87,7 @@ export async function runWorker({ hub, key, dir = path.join(os.homedir(), '.crew
         signal: ctrl.signal,
         settings: job.settings || {},
         onText: (c) => (buf += c),
+        env: job.env || undefined,
       });
       clearInterval(ticker);
       await flush(); // last chance to hear about a cancel before anything is pushed
