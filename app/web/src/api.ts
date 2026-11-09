@@ -173,10 +173,10 @@ export const actions = {
 };
 
 export const COLUMNS: { key: string; phases: Phase[]; drop: Phase; dot: string }[] = [
-  { key: 'backlog', phases: ['todo'], drop: 'todo', dot: 'var(--c-gray)' },
-  { key: 'progress', phases: ['queued', 'planning', 'building', 'merging'], drop: 'queued', dot: 'var(--c-blue)' },
-  { key: 'needs', phases: ['confirm', 'asking', 'review', 'failed'], drop: 'review', dot: 'var(--c-amber)' },
-  { key: 'done', phases: ['done', 'closed'], drop: 'done', dot: 'var(--c-green)' },
+  { key: 'backlog', phases: ['todo'], drop: 'todo', dot: 'var(--faint)' },
+  { key: 'progress', phases: ['queued', 'planning', 'building', 'merging'], drop: 'queued', dot: 'var(--run)' },
+  { key: 'needs', phases: ['confirm', 'asking', 'review', 'failed'], drop: 'review', dot: 'var(--warn)' },
+  { key: 'done', phases: ['done', 'closed'], drop: 'done', dot: 'var(--ok)' },
 ];
 
 export function ago(iso: string, lang: string) {

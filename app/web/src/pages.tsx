@@ -3,13 +3,10 @@ import { actions, Agent, ago, Commit, duration, FileEntry, Project, Retro, Rule,
 import { Dict, Lang, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
 
-function PageHead({ title, sub, children }: { title: string; sub: string; children?: React.ReactNode }) {
+function PageHead({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
     <header className="page-head">
-      <div>
-        <h1>{title}</h1>
-        <p className="muted">{sub}</p>
-      </div>
+      <h1>{title}</h1>
       {children}
     </header>
   );
@@ -108,7 +105,7 @@ export function AgentsPage({ state }: { state: State }) {
   const t = useT();
   return (
     <div className="page">
-      <PageHead title={t.agents} sub={t.agentsSub}>
+      <PageHead title={t.agents}>
         <button className="btn primary" onClick={() => actions.save('agents', { name: 'New agent', role: '' })}>
           <Icon name="plus" size={14} /> {t.addAgent}
         </button>
@@ -142,7 +139,7 @@ function ProjectDetail({ project, state, onBack }: { project: Project; state: St
   const todos = state.todos.filter((x) => x.projectId === project.id);
   return (
     <div className="page wide-page">
-      <PageHead title={project.name} sub={project.path}>
+      <PageHead title={project.name}>
         <button className="btn" onClick={onBack}>
           {t.back}
         </button>
@@ -237,9 +234,6 @@ function ChecksEditor({ project }: { project: Project }) {
   const saved = (project.checks || []).join('\n');
   return (
     <div className="row-card">
-      <p className="muted small" style={{ margin: 0 }}>
-        {t.checksSub}
-      </p>
       <textarea className="checks-edit" rows={5} value={text} placeholder={'npm run lint\nnpm test'} onChange={(e) => setText(e.target.value)} />
       <div className="row-foot">
         {error && <span className="error-line">{error}</span>}
@@ -267,7 +261,6 @@ function MemoryEditor({ project }: { project: Project }) {
 
   return (
     <div>
-      <p className="muted small">{t.memorySub}</p>
       {error && <div className="error-line">{error}</div>}
       {(['decisions', 'declined'] as const).map((k) => (
         <div key={k}>
@@ -324,7 +317,7 @@ export function ProjectsPage({ state }: { state: State }) {
   const canSubmit = mode === 'import' ? !!check?.exists : path.trim().startsWith('/') && !check?.exists;
   return (
     <div className="page">
-      <PageHead title={t.projects} sub={t.projectsSub} />
+      <PageHead title={t.projects} />
       <div className="seg tabs">
         <button className={mode === 'import' ? 'on' : ''} onClick={() => setMode('import')}>
           {t.importExisting}
@@ -354,19 +347,6 @@ export function ProjectsPage({ state }: { state: State }) {
           <Icon name="plus" size={14} /> {mode === 'import' ? t.addProject : t.newEmpty}
         </button>
       </form>
-      <p className="small muted add-hint">
-        {mode === 'import'
-          ? check
-            ? check.exists
-              ? check.git
-                ? `✓ ${t.gitRepo}`
-                : `✓ ${t.plainFolder}`
-              : t.missingFolder
-            : ' '
-          : check?.exists
-            ? '✗ exists'
-            : ' '}
-      </p>
       {error && <div className="error-line">{error}</div>}
       <div className="rows">
         {state.projects.map((p: Project) => {
@@ -493,7 +473,7 @@ function RuleEditor({ rule, state, onDone }: { rule: Partial<Rule>; state: State
         </label>
       </div>
       <label className="col-label">
-        {t.titleTpl} <small className="muted">{trig === 'event' ? t.titleTplHint : ''}</small>
+        {t.titleTpl}
         <input value={r.title || ''} placeholder={trig === 'event' ? '{title}' : r.name} onChange={(e) => setR({ ...r, title: e.target.value })} />
       </label>
       <label className="col-label">
@@ -526,7 +506,6 @@ function SourcesPanel({ state }: { state: State }) {
   return (
     <>
       <h2>{t.sources}</h2>
-      <p className="muted small">{t.sourcesSub}</p>
       <form
         className="add-row"
         onSubmit={(e) => {
@@ -617,7 +596,7 @@ export function SchedulesPage({ state }: { state: State }) {
   const paused = (r: Rule) => !!r.pausedUntil && (r.pausedUntil === 'forever' || Date.parse(r.pausedUntil) > Date.now());
   return (
     <div className="page">
-      <PageHead title={t.schedules} sub={t.rulesSub}>
+      <PageHead title={t.schedules}>
         <button className="btn primary" onClick={() => setEditing({ name: '', agentId: state.agents[0]?.id, projectId: state.projects[0]?.id || null })}>
           <Icon name="plus" size={14} /> {t.addRule}
         </button>
@@ -639,10 +618,6 @@ export function SchedulesPage({ state }: { state: State }) {
                   <div className="small muted">
                     {whenText(r, state, t)} → {state.agents.find((a) => a.id === r.agentId)?.name || '—'}
                     {r.projectId ? ` · ${state.projects.find((p) => p.id === r.projectId)?.name || ''}` : ''}
-                  </div>
-                  <div className="tiny muted">
-                    {paused(r) ? `${t.paused}` : r.nextAt ? `${t.nextRunAt}: ${new Date(r.nextAt).toLocaleString(lang === 'zh' ? 'zh-CN' : undefined)}` : ''}
-                    {r.lastAt ? ` · ${t.last}: ${ago(r.lastAt, lang)}` : ''} · {r.runs || 0} {t.ruleRuns}
                   </div>
                 </div>
                 <button className="btn small" onClick={guard(() => actions.runRule(r.id))}>
@@ -690,12 +665,8 @@ function RetroPanel() {
       <div className="stats">
         {[
           [t.doneN, r.done],
-          [t.createdN, r.created],
-          [t.openN, r.open],
           [t.reworkRate, pct(r.reworkRate)],
           [t.firstPass, pct(r.checksFirstPass)],
-          [t.findingsN, `${r.findings.high} / ${r.findings.medium}`],
-          [t.conflictsN, r.conflicts],
           [t.leadTime, r.medianLeadMs == null ? '—' : duration(r.medianLeadMs)],
         ].map(([k, v]) => (
           <div key={String(k)} className="stat">
@@ -704,66 +675,10 @@ function RetroPanel() {
           </div>
         ))}
       </div>
-      {r.reworked.length > 0 && (
-        <p className="small">
-          <strong>{t.mostRework}:</strong> {r.reworked.map((x) => `#${x.number} ${x.title} (${x.rounds})`).join(' · ')}
-        </p>
-      )}
-      {r.failures.length > 0 && (
-        <p className="small">
-          <strong>{t.problems}:</strong> {r.failures.map((f) => `${f.text} ×${f.count}`).join(' · ')}
-        </p>
-      )}
       <button className="btn" disabled={sent} onClick={() => actions.say(lang === 'zh' ? '周回顾' : 'retro').then(() => setSent(true))}>
         <Icon name="spark" size={13} /> {t.retroWrite}
       </button>
-      {sent && <span className="muted small"> → {t.workspace}</span>}
     </>
-  );
-}
-
-function Heatmap({ runs }: { runs: State['runs'] }) {
-  const t = useT();
-  const lang = useLang();
-  const counts = new Map<string, number>();
-  for (const r of runs) {
-    const k = new Date(r.startedAt).toDateString();
-    counts.set(k, (counts.get(k) || 0) + 1);
-  }
-  // 53 columns of weeks ending this week, Monday first.
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const start = new Date(today);
-  start.setDate(start.getDate() - ((today.getDay() + 6) % 7) - 52 * 7);
-  const max = Math.max(1, ...counts.values());
-  const weeks = [...Array(53)].map((_, w) =>
-    [...Array(7)].map((_, d) => {
-      const day = new Date(start);
-      day.setDate(start.getDate() + w * 7 + d);
-      const n = counts.get(day.toDateString()) || 0;
-      return { day, n, future: day > today };
-    }),
-  );
-  const level = (n: number) => (n === 0 ? 0 : Math.min(4, Math.ceil((n / max) * 4)));
-  return (
-    <div className="heatmap-wrap">
-      <div className="heatmap">
-        {weeks.map((wk, i) => (
-          <div key={i} className="hm-col">
-            {wk.map(({ day, n, future }) => (
-              <span key={day.getTime()} className={`hm l${level(n)} ${future ? 'future' : ''}`} title={`${day.toLocaleDateString(lang === 'zh' ? 'zh-CN' : undefined)} · ${n}`} />
-            ))}
-          </div>
-        ))}
-      </div>
-      <div className="hm-legend muted tiny">
-        {t.less}
-        {[0, 1, 2, 3, 4].map((l) => (
-          <span key={l} className={`hm l${l}`} />
-        ))}
-        {t.more}
-      </div>
-    </div>
   );
 }
 
@@ -800,7 +715,7 @@ export function UsagePage({ state }: { state: State }) {
   const max = Math.max(1, ...bars.map((d) => d.ms));
   return (
     <div className="page">
-      <PageHead title={t.usage} sub={t.usageSub}>
+      <PageHead title={t.usage}>
         <div className="seg">
           {([7, 30, 365] as const).map((r) => (
             <button key={r} className={range === r ? 'on' : ''} onClick={() => setRange(r)}>
@@ -826,10 +741,6 @@ export function UsagePage({ state }: { state: State }) {
           <span className="muted small">{t.cost}</span>
           <strong>${sum((r) => r.costUsd).toFixed(2)}</strong>
         </div>
-        <div className="stat">
-          <span className="muted small">{t.success}</span>
-          <strong>{runs.length ? Math.round((runs.filter((r) => r.ok).length / runs.length) * 100) : 0}%</strong>
-        </div>
       </div>
       <div className="chart" role="img" aria-label="Agent time per period">
         {bars.map(({ start, label, ms, n }) => (
@@ -839,8 +750,6 @@ export function UsagePage({ state }: { state: State }) {
           </div>
         ))}
       </div>
-      <h2>{t.activity}</h2>
-      <Heatmap runs={state.runs} />
       <RetroPanel />
       <h2>{t.byAgent}</h2>
       <table className="table">
@@ -929,11 +838,9 @@ function MachinesPanel({ state }: { state: State }) {
   const [made, setMade] = useState<{ id: string; key: string } | null>(null);
   const { error, guard } = useError();
   const hub = state.settings.publicUrl?.replace(/\/$/, '') || 'http://localhost:4747';
-  const appDir = state.mcpPath.replace(/\/mcp\/server\.js$/, '');
   return (
     <>
       <h2>{t.machines}</h2>
-      <p className="muted small">{t.machinesSub}</p>
       {state.workers.map((w) => (
         <div key={w.id} className="setting">
           <span className="inline-row" style={{ gap: 8 }}>
@@ -976,11 +883,7 @@ function MachinesPanel({ state }: { state: State }) {
       {made && (
         <div className="row-card key-card">
           <strong>{t.keyOnce}</strong>
-          <span className="small muted">{t.runCmd}</span>
           <CopyLine text={`node worker/worker.js --hub ${hub} --key ${made.key}`} />
-          <span className="tiny muted">
-            {t.hubHint} ({appDir})
-          </span>
         </div>
       )}
     </>
@@ -995,7 +898,6 @@ function ChannelsPanel({ state }: { state: State }) {
   return (
     <>
       <h2>{t.channels}</h2>
-      <p className="muted small">{t.channelsSub}</p>
       {state.channels.map((c) => (
         <div key={c.id} className="setting">
           <span className="inline-row" style={{ gap: 8 }}>
@@ -1040,7 +942,6 @@ function ChannelsPanel({ state }: { state: State }) {
       <label className="setting">
         <span>
           {t.publicUrl}
-          <small className="muted">{t.publicUrlHint}</small>
         </span>
         <input defaultValue={state.settings.publicUrl || ''} placeholder="https://…" onBlur={(e) => actions.settings({ publicUrl: e.target.value.trim() })} />
       </label>
@@ -1056,12 +957,11 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
   const set = (patch: Partial<typeof s>) => actions.settings(patch);
   return (
     <div className="page narrow">
-      <PageHead title={t.settings} sub={t.settingsSub} />
+      <PageHead title={t.settings} />
       <div className="settings">
         <label className="setting">
           <span>
             {t.concurrency}
-            <small className="muted">{t.concurrencyHint}</small>
           </span>
           <input type="number" min={1} max={20} value={s.concurrency} onChange={(e) => set({ concurrency: Math.max(1, Math.min(20, Number(e.target.value))) })} />
         </label>
@@ -1076,7 +976,6 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
         <label className="setting">
           <span>
             {t.permission}
-            <small className="muted">{t.permissionHint}</small>
           </span>
           <select value={s.claudePermissionMode} onChange={(e) => set({ claudePermissionMode: e.target.value })}>
             <option value="acceptEdits">acceptEdits</option>
@@ -1101,7 +1000,6 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
           <input type="checkbox" checked={s.verify !== false} onChange={(e) => set({ verify: e.target.checked })} />
           <span>
             {t.verifySetting}
-            <small className="muted">{t.noChecks}</small>
           </span>
         </label>
         <label className="setting">
@@ -1111,7 +1009,6 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
         <label className="setting">
           <span>
             {t.reviewerSetting}
-            <small className="muted">{t.reviewerHint}</small>
           </span>
           <select value={s.reviewer || 'auto'} onChange={(e) => set({ reviewer: e.target.value })}>
             <option value="off">{t.reviewOff}</option>
@@ -1130,7 +1027,6 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
         <div className="setting">
           <span>
             {t.budget}
-            <small className="muted">{t.budgetHint}</small>
           </span>
           <span className="inline-row" style={{ gap: 6 }}>
             <input type="number" min={0} value={s.budgetMinutes ?? 30} onChange={(e) => set({ budgetMinutes: Math.max(0, Number(e.target.value)) })} /> {t.budgetMinutes}
@@ -1190,17 +1086,8 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
           <span className="muted small mono">{state.dataDir}</span>
         </div>
         <h2>{t.mcp}</h2>
-        <p className="muted small">{t.mcpSub}</p>
         <CopyLine text={`claude mcp add crewboard -- node ${state.mcpPath}`} />
         <CopyLine text={`codex mcp add crewboard -- node ${state.mcpPath}`} />
-        <h2>{t.shortcuts}</h2>
-        <div className="shortcuts muted small">
-          <span><kbd>⌘K</kbd> {t.search}</span>
-          <span><kbd>⌘B</kbd> sidebar</span>
-          <span><kbd>N</kbd> {t.newTodo}</span>
-          <span><kbd>⌘,</kbd> {t.settings}</span>
-          <span><kbd>esc</kbd> {t.cancel}</span>
-        </div>
       </div>
     </div>
   );

@@ -26,11 +26,6 @@ function Card({ todo, state, onOpen }: { todo: Todo; state: State; onOpen: (id: 
       <div className="card-title">{todo.title}</div>
       <div className="card-meta">
         <span className="num">#{todo.number}</span>
-        {todo.labels.map((l) => (
-          <span key={l} className={`label label-${l}`}>
-            {l}
-          </span>
-        ))}
         {todo.stage ? (
           <span className="phase phase-building">{t[`stage_${todo.stage}` as keyof Dict]}</span>
         ) : (
@@ -38,14 +33,10 @@ function Card({ todo, state, onOpen }: { todo: Todo; state: State; onOpen: (id: 
         )}
         {todo.phase === 'review' && todo.checks && <span className={`label ${todo.checks.passed ? 'label-infra' : 'label-bug'}`}>{todo.checks.passed ? '✓' : '✗'} {t.checks}</span>}
         {todo.phase === 'review' && todo.review && todo.review.findings.some((f) => !f.fixed && f.severity !== 'low') && <span className="label label-bug">AI ⚠</span>}
-      </div>
-      <div className="card-foot">
-        <span className="muted small">
-          {project ? `${project.name} · ` : ''}
-          {ago(todo.updatedAt, lang)}
-        </span>
+        <span className="grow" />
         <Avatar name={agent?.name} color={agent?.color} size={18} />
       </div>
+
       {running && <div className="progress-bar" />}
     </article>
   );
@@ -100,10 +91,8 @@ export function Board({ state, filter, projectId, onOpen }: { state: State; filt
                 <span className="dot" style={{ background: col.dot }} />
                 <span>{t[`col_${col.key}` as keyof Dict]}</span>
                 <span className="count">{items.length}</span>
-                {col.key === 'done' && <span className="muted small grow-right">7d</span>}
               </header>
               <div className="cards">
-                {items.length === 0 && <p className="empty">{t[`empty_${col.key}` as keyof Dict]}</p>}
                 {items.map((x) => (
                   <Card key={x.id} todo={x} state={state} onOpen={onOpen} />
                 ))}

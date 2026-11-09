@@ -40,7 +40,6 @@ export function App() {
   const [palette, setPalette] = useState(false);
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState('');
-  const [guide, setGuide] = useState(false);
   const t = dicts[lang];
 
   useEffect(() => {
@@ -76,36 +75,25 @@ export function App() {
 
   return (
     <LangContext.Provider value={lang}>
-      <div className={`app ${wide === 'open' ? 'wide' : ''}`}>
+      <div className={`app ${wide === 'open' ? '' : 'no-rail'}`}>
         <nav className="rail">
           <div className="brand">
             <img src="./icon.svg" alt="" width={22} height={22} />
-            <span className="rail-label brand-name">crewboard</span>
+            <span className="brand-name">crewboard</span>
           </div>
           <button className="rail-btn" onClick={() => setPalette(true)} title={`${t.search} ⌘K`}>
             <Icon name="search" size={18} />
-            <span className="rail-label">{t.search}</span>
-            <kbd className="rail-label">⌘K</kbd>
+            <span>{t.search}</span>
+            <kbd>⌘K</kbd>
           </button>
           {PAGES.map((p) => (
             <button key={p.key} className={`rail-btn ${page === p.key ? 'on' : ''}`} onClick={() => setPage(p.key)} title={t[p.key]}>
               <Icon name={p.icon} size={18} />
-              <span className="rail-label">{t[p.key]}</span>
+              <span>{t[p.key]}</span>
               {p.key === 'workspace' && needs > 0 && <span className="pill">{needs}</span>}
             </button>
           ))}
           <span className="grow" />
-          <button className="rail-btn" onClick={() => setTheme(document.documentElement.matches('[data-theme=dark]') || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'light' : 'dark')} title={t.theme}>
-            <Icon name="sun" size={18} />
-            <span className="rail-label">{t.theme}</span>
-          </button>
-          <button className="rail-btn" onClick={() => setLang(lang === 'en' ? 'zh' : 'en')} title={t.language}>
-            <Icon name="globe" size={18} />
-            <span className="rail-label">{lang === 'en' ? '中文' : 'English'}</span>
-          </button>
-          <button className="rail-btn" onClick={() => setWide(wide === 'open' ? 'closed' : 'open')} title="⌘B">
-            <Icon name="sidebar" size={18} />
-          </button>
         </nav>
 
         <main className="main">
@@ -123,10 +111,6 @@ export function App() {
                       {t.board}
                     </button>
                   </div>
-                  <strong className="desktop-only">{t.board}</strong>
-                  <button className="icon-btn" title={t.guide} onClick={() => setGuide(true)}>
-                    ?
-                  </button>
                   <select className="project-select" value={project} onChange={(e) => setProjectId(e.target.value)}>
                     <option value="">{t.allProjects}</option>
                     {state.projects.map((p) => (
@@ -160,27 +144,6 @@ export function App() {
         </main>
 
         {open && <TodoDrawer state={state as State} id={open} onClose={() => setOpen(null)} onOpen={openTodo} />}
-        {guide && (
-          <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && setGuide(false)}>
-            <div className="modal guide">
-              <h2>{t.guide}</h2>
-              {t.guideBody.split('||').map((sec) => {
-                const [h, b] = sec.split('|');
-                return (
-                  <div key={h}>
-                    <strong>{h}</strong>
-                    <p className="muted">{b}</p>
-                  </div>
-                );
-              })}
-              <div className="modal-actions">
-                <button className="btn primary" onClick={() => setGuide(false)}>
-                  OK
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
         {palette && <Palette state={state} onClose={() => setPalette(false)} onOpen={openTodo} onGo={setPage} />}
         {creating && (
           <NewTodo

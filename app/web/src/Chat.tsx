@@ -39,47 +39,6 @@ const setPref = (k: string, v: string) => {
   } catch {}
 };
 
-/** First-run checklist: what is still missing before the team can work. */
-function Setup({ state, onGo }: { state: State; onGo: (p: Page) => void }) {
-  const t = useT();
-  const [hidden, setHidden] = useState(pref('setupHidden') === '1');
-  const realRuntime = state.runtimes.some((r) => r.available && r.id !== 'demo');
-  const steps = [
-    { done: realRuntime || state.settings.defaultRuntime === 'demo', label: t.setupRuntime, hint: realRuntime ? '' : t.setupRuntimeHint, go: 'settings' as Page },
-    { done: state.agents.length > 0, label: t.setupTeam, go: 'agents' as Page },
-    { done: state.projects.length > 0, label: t.setupProject, go: 'projects' as Page },
-    { done: state.todos.length > 0, label: t.setupFirst, go: null },
-  ];
-  const left = steps.filter((s) => !s.done).length;
-  if (!left || hidden) return null;
-  return (
-    <div className="setup">
-      <div className="setup-head">
-        <strong>{t.setupTitle}</strong>
-        <span className="muted small">
-          {steps.length - left}/{steps.length}
-        </span>
-        <span className="grow" />
-        <button className="icon-btn" title={t.hide} onClick={() => (setPref('setupHidden', '1'), setHidden(true))}>
-          <Icon name="x" size={14} />
-        </button>
-      </div>
-      <div className="setup-bar">
-        <span style={{ width: `${((steps.length - left) / steps.length) * 100}%` }} />
-      </div>
-      {steps.map((s, i) => (
-        <button key={i} className={`setup-step ${s.done ? 'done' : ''}`} disabled={!s.go} onClick={() => s.go && onGo(s.go)}>
-          <span className="tick">{s.done ? <Icon name="check" size={12} /> : i + 1}</span>
-          <span className="grow">
-            {s.label}
-            {!s.done && s.hint && <small className="muted"> · {s.hint}</small>}
-          </span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function Starters({ state, onSend, onGo }: { state: State; onSend: (text: string) => void; onGo: (p: Page) => void }) {
   const t = useT();
   const realRuntime = state.runtimes.some((r) => r.available && r.id !== 'demo');
@@ -92,13 +51,11 @@ function Starters({ state, onSend, onGo }: { state: State; onSend: (text: string
     items.push({ icon: 'play', label: t.starterDemo, sub: t.starterDemoSub, run: () => actions.settings({ defaultRuntime: 'demo', chiefRuntime: 'demo' }) });
   return (
     <div className="starters">
-      <p className="hint">{t.leadEmpty}</p>
       {items.map((it) => (
         <button key={it.label} className="starter" onClick={it.run}>
           <Icon name={it.icon} size={16} />
           <span>
             <strong>{it.label}</strong>
-            <small className="muted">{it.sub}</small>
           </span>
         </button>
       ))}
@@ -203,7 +160,6 @@ export function Chat({ state, projectId, onOpen, onGo }: { state: State; project
         </div>
       )}
       <div className="chat-list" ref={list}>
-        <Setup state={state} onGo={onGo} />
         {messages.length === 0 && <Starters state={state} onSend={send} onGo={onGo} />}
         {messages.map((m) => (
           <div key={m.id} className={`bubble ${m.role} ${m.error ? 'err' : ''}`}>
@@ -254,7 +210,7 @@ export function Chat({ state, projectId, onOpen, onGo }: { state: State; project
         />
         {error && <div className="error-line">{error}</div>}
         <div className="composer-row">
-          <span className="hint small">⏎ {t.send} · ⇧⏎ {t.newline}</span>
+          <span />
           <button className="send" type="submit" disabled={!text.trim()} aria-label={t.send}>
             <Icon name="send" size={15} />
           </button>

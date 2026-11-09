@@ -90,7 +90,7 @@ function Quality({ todo }: { todo: Todo }) {
               ))}
             </div>
           )}
-          {todo.review.findings.length === 0 && <p className="muted small">{t.noFindings}</p>}
+          {todo.review.findings.length === 0 && !todo.review.summary && <p className="muted small">{t.noFindings}</p>}
           {todo.review.findings.map((f, i) => (
             <div key={i} className={`finding sev-${f.severity} ${f.fixed ? 'fixed' : ''}`}>
               <div className="finding-head">
@@ -144,22 +144,6 @@ function QuestionCard({ todo }: { todo: Todo }) {
         </button>
       </form>
       {error && <div className="error-line">{error}</div>}
-    </div>
-  );
-}
-
-/** A rotating tip while an agent works. */
-function Tip() {
-  const t = useT();
-  const tips = t.tips.split('|');
-  const [i, setI] = useState(() => Math.floor(Math.random() * tips.length));
-  useEffect(() => {
-    const h = setInterval(() => setI((x) => (x + 1) % tips.length), 7000);
-    return () => clearInterval(h);
-  }, [tips.length]);
-  return (
-    <div className="tip small">
-      <strong>{t.tipLabel}</strong> {tips[i]}
     </div>
   );
 }
@@ -251,13 +235,6 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
               ))}
             </select>
           </label>
-          {todo.branch && (
-            <span className="prop" title={todo.worktree || ''}>
-              <Icon name="branch" size={15} /> {todo.branch}
-            </span>
-          )}
-          {todo.runtime && <span className="prop muted">{todo.runtime}</span>}
-          <span className="prop muted">{ago(todo.createdAt, lang)}</span>
         </div>
 
         <div className="drawer-actions">
@@ -333,8 +310,14 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
         ) : (
         <div className="thread" ref={list}>
           {todo.description && <div className="desc">{todo.description}</div>}
-          {todo.messages.length === 0 && !running && <p className="hint">{t.noMessages}</p>}
-          {todo.messages.filter((m) => !m.hidden).map((m) => {
+          {(todo as any).event && (
+            <div className="msg event">
+              {(todo as any).event.url ? <a href={(todo as any).event.url} target="_blank" rel="noreferrer">{(todo as any).event.type}</a> : (todo as any).event.type}
+              {'\n'}
+              {(todo as any).event.text}
+            </div>
+          )}
+          {todo.messages.filter((m) => !m.hidden && !(m.role === 'system' && !running && ((m.kind === 'checks' && todo.checks) || (m.kind === 'review' && todo.review)))).map((m) => {
             const a = state.agents.find((x) => x.id === m.agentId);
             return (
               <div key={m.id} className={`msg ${m.role} ${m.error ? 'err' : ''}`}>
@@ -367,7 +350,6 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
                 <span className="muted small">{t.liveOutput}</span>
               </div>
               {live && <pre className="live-out">{live.slice(-4000)}</pre>}
-              <Tip />
             </div>
           )}
           {!running && <Quality todo={todo} />}

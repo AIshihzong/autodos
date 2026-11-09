@@ -44,7 +44,7 @@ export function Avatar({ name, color, size = 20 }: { name?: string; color?: stri
     .slice(0, 2)
     .toUpperCase();
   return (
-    <span className="avatar" style={{ width: size, height: size, background: color || 'var(--c-gray)', fontSize: size * 0.42 }} title={name}>
+    <span className="avatar" style={{ width: size, height: size, background: color || 'var(--faint)', fontSize: size * 0.42 }} title={name}>
       {initials}
     </span>
   );
