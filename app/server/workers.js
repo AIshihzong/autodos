@@ -164,6 +164,15 @@ export class Workers {
     });
   }
 
+  /** Forget a machine: close its SSH session if it has one. */
+  remove(id) {
+    const c = this.ssh.get(id);
+    if (c) {
+      this.ssh.delete(id);
+      c.kill();
+    }
+  }
+
   close() {
     this.closed = true;
     for (const c of this.ssh.values()) c.kill();
@@ -206,12 +215,21 @@ export class Workers {
       this.jobs.set(rec.job.id, rec);
       const stop = () => {
         rec.cancel = true;
-        rec.settled = true;
-        // Not picked up yet: drop it. Running: the caller stops waiting now; the worker learns
-        // about the cancel on its next progress call and must not push.
-        if (rec.status === 'queued') this.jobs.delete(rec.job.id);
-        else setTimeout(() => this.jobs.delete(rec.job.id), 10 * 60_000).unref();
-        reject(new Error('Stopped'));
+        if (rec.status === 'queued') {
+          // Not picked up yet: nothing runs remotely.
+          this.jobs.delete(rec.job.id);
+          rec.settled = true;
+          return reject(new Error('Stopped'));
+        }
+        // Running: the worker learns on its next progress call. Keep waiting until it reports back
+        // (the todo stays busy meanwhile), so the next turn can't touch the branch while this one runs.
+        rec.giveUp = setTimeout(() => {
+          if (rec.settled) return;
+          rec.settled = true;
+          this.jobs.delete(rec.job.id);
+          reject(new Error('Stopped (the machine did not confirm in time)'));
+        }, 120_000);
+        rec.giveUp.unref?.();
       };
       if (signal?.aborted) return stop();
       signal?.addEventListener('abort', stop, { once: true });
@@ -269,6 +287,7 @@ export class Workers {
     worker.lastSeen = now();
     if (rec.settled) return { ok: true };
     rec.settled = true;
+    clearTimeout(rec.giveUp);
     if (rec.cancel) rec.reject(new Error('Stopped'));
     else if (result.ok) rec.resolve({ text: String(result.text || ''), sessionId: result.sessionId || null, usage: result.usage || null });
     else rec.reject(new Error(`On ${worker.name}: ${String(result.error || 'the run failed').slice(0, 2000)}`));

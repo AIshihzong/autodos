@@ -578,3 +578,12 @@ test('machine pairing: a one-time code, the same four words on both ends, approv
   const poll = await fetch(`${base}/workers/poll?wait=10`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: '{}' });
   assert.equal(poll.status, 200, 'the paired key works');
 });
+
+test('evidence route: odd names are refused without crashing the server', async () => {
+  const t = srv.store.data.todos.find((x) => (x.evidence || []).length);
+  for (const bad of ['%2F', '%ZZ', 'not-listed.txt']) {
+    const r = await fetch(`${base}/api/todos/${t.number}/evidence/${bad}`);
+    assert.ok([400, 404].includes(r.status), `${bad} -> ${r.status}`);
+  }
+  assert.equal((await call('GET', '/state')).status, 200, 'server still up');
+});

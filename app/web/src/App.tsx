@@ -139,12 +139,17 @@ export function App() {
 
   const setPage = useCallback((p: Page) => {
     setPageState(p);
+    setOpen(null);
     if (location.hash !== `#/${p}`) history.pushState(null, '', `#/${p}`);
   }, []);
   const openTodo = useCallback((id: string) => {
     setOpen(id);
-    const n = (window as any).__crewTodos?.find((x: Todo) => x.id === id)?.number;
-    if (n) history.pushState(null, '', `#/todo/${n}`);
+    const write = (tries: number) => {
+      const n = (window as any).__crewTodos?.find((x: Todo) => x.id === id)?.number;
+      if (n) history.pushState(null, '', `#/todo/${n}`);
+      else if (tries > 0) setTimeout(() => write(tries - 1), 200); // just created: wait for the next state
+    };
+    write(10);
   }, []);
   const closeTodo = useCallback(() => {
     setOpen(null);
@@ -297,7 +302,7 @@ export function App() {
             onClose={() => setCreating(false)}
             onCreated={(id) => {
               setCreating(false);
-              setOpen(id);
+              openTodo(id);
             }}
           />
         )}

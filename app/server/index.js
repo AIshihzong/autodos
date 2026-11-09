@@ -399,6 +399,7 @@ export function createApp({ dataDir } = {}) {
         return { ok: true };
       }
       if (method === 'DELETE') {
+        workers.remove(w.id);
         d.workers = d.workers.filter((x) => x !== w);
         for (const a of d.agents) if (a.machine === w.id) a.machine = '';
         store.changed();
@@ -577,9 +578,16 @@ export function createApp({ dataDir } = {}) {
     }
     const ev = req.method === 'GET' && url.pathname.match(/^\/api\/todos\/([\w#]+)\/evidence\/([^/]+)$/);
     if (ev) {
-      const t = store.todo(decodeURIComponent(ev[1]));
-      if (!t) return res.writeHead(404), res.end();
-      return serveEvidence(res, path.join(store.dir, 'evidence', t.id), decodeURIComponent(ev[2]));
+      let key, name;
+      try {
+        key = decodeURIComponent(ev[1]);
+        name = decodeURIComponent(ev[2]);
+      } catch {
+        return res.writeHead(400), res.end();
+      }
+      const t = store.todo(key);
+      if (!t || !(t.evidence || []).some((e) => e.name === name)) return res.writeHead(404), res.end();
+      return serveEvidence(res, path.join(store.dir, 'evidence', t.id), name);
     }
     if (url.pathname.startsWith('/api/')) {
       let body = {};

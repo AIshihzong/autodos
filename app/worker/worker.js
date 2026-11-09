@@ -55,7 +55,22 @@ export async function runWorker({ hub, key, dir = path.join(os.homedir(), '.crew
     return wt;
   }
 
+  const branchLocks = new Map(); // repo#branch -> promise of the job using it
   async function execute(job) {
+    const lockKey = `${job.repo}#${job.branch}`;
+    const before = branchLocks.get(lockKey) || Promise.resolve();
+    let release;
+    branchLocks.set(lockKey, new Promise((r) => (release = r)));
+    await before;
+    try {
+      return await executeLocked(job);
+    } finally {
+      release();
+      if (branchLocks.get(lockKey)) branchLocks.delete(lockKey);
+    }
+  }
+
+  async function executeLocked(job) {
     const ctrl = new AbortController();
     running.set(job.id, ctrl);
     let buf = '';

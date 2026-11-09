@@ -54,8 +54,13 @@ const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
 
 /** Serve one kept file. Anything not an image is plain text, and nothing can run (sandbox CSP). */
 export function serveEvidence(res, keepDir, name) {
-  const file = path.join(keepDir, path.basename(name));
-  if (!fs.existsSync(file)) {
+  const base = path.basename(String(name || ''));
+  const file = path.join(keepDir, base);
+  let ok = false;
+  try {
+    ok = !!base && fs.statSync(file).isFile();
+  } catch {}
+  if (!ok) {
     res.writeHead(404, { 'Content-Type': 'application/json' });
     return res.end('{"error":"Not found"}');
   }
@@ -65,5 +70,7 @@ export function serveEvidence(res, keepDir, name) {
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
   });
-  fs.createReadStream(file).pipe(res);
+  fs.createReadStream(file)
+    .on('error', () => res.destroy())
+    .pipe(res);
 }

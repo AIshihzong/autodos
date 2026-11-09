@@ -6,7 +6,7 @@ import { Dict, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
 
 /** Unified diff, one collapsible block per file. */
-export interface LineComment { file: string; line: number; code: string; text: string }
+export interface LineComment { file: string; line: number; code: string; text: string; old?: boolean }
 
 /** Unified diff, one collapsible block per file; click a line to leave a comment for the agent. */
 function DiffView({ diff, comments, setComments }: { diff: string; comments: LineComment[]; setComments: (c: LineComment[]) => void }) {
@@ -29,16 +29,19 @@ function DiffView({ diff, comments, setComments }: { diff: string; comments: Lin
         const del = lines.filter((l) => l.startsWith('-') && !l.startsWith('---')).length;
         const body = lines.slice(lines.findIndex((l) => l.startsWith('@@')));
         // Track the new-file line number so a comment points at the code as it is now.
+        let oldLine = 0;
         let newLine = 0;
         const rows = body.map((l) => {
-          const h = l.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
+          const h = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
           if (h) {
-            newLine = Number(h[1]) - 1;
+            oldLine = Number(h[1]) - 1;
+            newLine = Number(h[2]) - 1;
             return { l, n: 0, kind: 'hunk' };
           }
-          if (l.startsWith('-')) return { l, n: newLine || 1, kind: 'rem' };
-          newLine += 1;
-          return { l, n: newLine, kind: l.startsWith('+') ? 'ins' : '' };
+          if (l.startsWith('-')) return { l, n: ++oldLine, kind: 'rem' };
+          if (l.startsWith('+')) return { l, n: ++newLine, kind: 'ins' };
+          ++oldLine;
+          return { l, n: ++newLine, kind: '' };
         });
         return (
           <div key={i} className="diff-file">
@@ -59,7 +62,7 @@ function DiffView({ diff, comments, setComments }: { diff: string; comments: Lin
                         <span className="ln">{r.kind === 'hunk' ? '' : r.n}</span>
                         <span className="code">{r.l || ' '}</span>
                         {r.kind !== 'hunk' && (
-                          <button className="add-comment" aria-label={`${t.comment} ${name}:${r.n}`} onClick={() => (setEditing({ file: name, line: r.n, code: r.l }), setDraft(''))}>
+                          <button className="add-comment" aria-label={`${t.comment} ${name}:${r.n}`} onClick={() => (setEditing({ file: name, line: r.n, code: r.l, old: r.kind === 'rem' } as any), setDraft(''))}>
                             +
                           </button>
                         )}
@@ -291,7 +294,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
   useEffect(() => setComments([]), [todo?.id]);
   const sendComments = () =>
     run(async () => {
-      const body = comments.map((c, i) => `${i + 1}. ${c.file}:${c.line}\n   > ${c.code.slice(0, 200)}\n   ${c.text}`).join('\n\n');
+      const body = comments.map((c, i) => `${i + 1}. ${c.file}:${c.line}${c.old ? ' (removed line, numbered in the old file)' : ''}\n   > ${c.code.slice(0, 200)}\n   ${c.text}`).join('\n\n');
       await actions.reply(todo!.id, `Review comments on the change:\n\n${body}`);
       setComments([]);
       setTab('thread');
