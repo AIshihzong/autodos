@@ -33,6 +33,8 @@ export function App() {
   const [page, setPage] = usePref<Page>('page', 'workspace');
   const [wide, setWide] = usePref<string>('sidebar', 'open');
   const [projectId, setProjectId] = usePref<string>('project', '');
+  const [font, setFont] = usePref<string>('font', '100');
+  const [chatOpen, setChatOpen] = usePref<string>('chat', 'open');
   const [mobileTab, setMobileTab] = useState<'chat' | 'board'>('board');
   const [open, setOpen] = useState<string | null>(null);
   const [palette, setPalette] = useState(false);
@@ -43,7 +45,8 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme === 'system' ? '' : theme;
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-  }, [theme, lang]);
+    (document.body.style as any).zoom = String(Number(font) / 100);
+  }, [theme, lang, font]);
 
   const openTodo = useCallback((id: string) => setOpen(id), []);
 
@@ -107,8 +110,8 @@ export function App() {
         <main className="main">
           {!online && <div className="offline">{t.offline}</div>}
           {page === 'workspace' && (
-            <div className={`workspace show-${mobileTab}`}>
-              <Chat state={state} projectId={project || null} onOpen={openTodo} />
+            <div className={`workspace show-${mobileTab} ${chatOpen === 'open' ? '' : 'no-chat'}`}>
+              {chatOpen === 'open' && <Chat state={state} projectId={project || null} onOpen={openTodo} onGo={setPage} />}
               <section className="board-panel">
                 <header className="panel-head">
                   <div className="seg mobile-only">
@@ -133,6 +136,9 @@ export function App() {
                     <Icon name="filter" size={14} />
                     <input value={filter} placeholder={t.filter} onChange={(e) => setFilter(e.target.value)} />
                   </div>
+                  <button className="icon-btn desktop-only" onClick={() => setChatOpen(chatOpen === 'open' ? 'closed' : 'open')} title={chatOpen === 'open' ? t.collapseChat : t.expandChat}>
+                    <Icon name="chat" size={16} />
+                  </button>
                   <button className="btn primary" onClick={() => setCreating(true)} title={`${t.newTodo} (N)`}>
                     <Icon name="plus" size={14} />
                     <span className="desktop-only">{t.newTodo}</span>
@@ -146,7 +152,7 @@ export function App() {
           {page === 'projects' && <ProjectsPage state={state} />}
           {page === 'schedules' && <SchedulesPage state={state} />}
           {page === 'usage' && <UsagePage state={state} />}
-          {page === 'settings' && <SettingsPage state={state} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} />}
+          {page === 'settings' && <SettingsPage state={state} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} font={font} setFont={setFont} />}
         </main>
 
         {open && <TodoDrawer state={state as State} id={open} onClose={() => setOpen(null)} onOpen={openTodo} />}

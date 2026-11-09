@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { actions, Agent, ago, duration, Project, Schedule, State } from './api';
+import { actions, Agent, ago, Commit, duration, FileEntry, Project, Schedule, State } from './api';
 import { Lang, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
 
@@ -109,10 +109,109 @@ export function AgentsPage({ state }: { state: State }) {
 }
 
 // ---------------- Projects ----------------
+function ProjectDetail({ project, state, onBack }: { project: Project; state: State; onBack: () => void }) {
+  const t = useT();
+  const lang = useLang();
+  const [tab, setTab] = useState<'files' | 'history'>('files');
+  const [dir, setDir] = useState('');
+  const [entries, setEntries] = useState<FileEntry[]>([]);
+  const [file, setFile] = useState<{ path: string; text: string; binary: boolean; truncated: boolean } | null>(null);
+  const [commits, setCommits] = useState<Commit[]>([]);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    actions.projectFiles(project.id, dir).then(setEntries, (e) => setError(e.message));
+  }, [project.id, dir]);
+  useEffect(() => {
+    if (tab === 'history') actions.projectHistory(project.id).then(setCommits, (e) => setError(e.message));
+  }, [project.id, tab, state.todos.filter((x) => x.phase === 'done').length]);
+  const crumbs = dir ? dir.split('/') : [];
+  const todos = state.todos.filter((x) => x.projectId === project.id);
+  return (
+    <div className="page wide-page">
+      <PageHead title={project.name} sub={project.path}>
+        <button className="btn" onClick={onBack}>
+          {t.back}
+        </button>
+      </PageHead>
+      <div className="seg tabs">
+        <button className={tab === 'files' ? 'on' : ''} onClick={() => setTab('files')}>
+          {t.files}
+        </button>
+        <button className={tab === 'history' ? 'on' : ''} onClick={() => setTab('history')}>
+          {t.history}
+        </button>
+      </div>
+      {error && <div className="error-line">{error}</div>}
+      {tab === 'files' ? (
+        <div className="explorer">
+          <div className="file-list">
+            <div className="crumbs small">
+              <button className="ref" onClick={() => setDir('')}>
+                {project.name}
+              </button>
+              {crumbs.map((c, i) => (
+                <span key={i}>
+                  {' / '}
+                  <button className="ref" onClick={() => setDir(crumbs.slice(0, i + 1).join('/'))}>
+                    {c}
+                  </button>
+                </span>
+              ))}
+            </div>
+            {entries.map((e) => (
+              <button
+                key={e.path}
+                className={`file-row ${file?.path === e.path ? 'on' : ''}`}
+                onClick={() => (e.dir ? (setDir(e.path), setFile(null)) : actions.projectFile(project.id, e.path).then(setFile, (er) => setError(er.message)))}
+              >
+                <Icon name={e.dir ? 'folder' : 'file'} size={14} /> <span className="ellipsis">{e.name}</span>
+              </button>
+            ))}
+          </div>
+          <div className="file-view">
+            {!file && <p className="muted pad">{t.pickFile}</p>}
+            {file && (
+              <>
+                <div className="file-view-head mono small">
+                  {file.path}
+                  {file.truncated && <span className="muted"> · {t.truncatedFile}</span>}
+                </div>
+                {file.binary ? <p className="muted pad">{t.binaryFile}</p> : <pre className="code">{file.text}</pre>}
+              </>
+            )}
+          </div>
+        </div>
+      ) : (
+        <table className="table">
+          <tbody>
+            {commits.map((c) => (
+              <tr key={c.hash}>
+                <td className="num">{c.hash}</td>
+                <td>
+                  <RichTextLite text={c.subject} />
+                </td>
+                <td className="muted">{c.author}</td>
+                <td className="muted">{ago(c.date, lang)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <p className="muted small">
+        {todos.length} {t.todos.toLowerCase()}
+      </p>
+    </div>
+  );
+}
+
+const RichTextLite = ({ text }: { text: string }) => <span>{text}</span>;
+
 export function ProjectsPage({ state }: { state: State }) {
   const t = useT();
+  const [mode, setMode] = useState<'import' | 'create'>('import');
   const [path, setPath] = useState('');
   const [check, setCheck] = useState<{ exists: boolean; git: boolean } | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
   const { error, guard } = useError();
   useEffect(() => {
     if (!path.trim()) return setCheck(null);
@@ -120,36 +219,60 @@ export function ProjectsPage({ state }: { state: State }) {
     return () => clearTimeout(h);
   }, [path]);
   const pickFolder = (window as any).crewboard?.pickFolder;
+  const opened = state.projects.find((p) => p.id === openId);
+  if (opened) return <ProjectDetail project={opened} state={state} onBack={() => setOpenId(null)} />;
+  const canSubmit = mode === 'import' ? !!check?.exists : path.trim().startsWith('/') && !check?.exists;
   return (
     <div className="page">
       <PageHead title={t.projects} sub={t.projectsSub} />
+      <div className="seg tabs">
+        <button className={mode === 'import' ? 'on' : ''} onClick={() => setMode('import')}>
+          {t.importExisting}
+        </button>
+        <button className={mode === 'create' ? 'on' : ''} onClick={() => setMode('create')}>
+          {t.newEmpty}
+        </button>
+      </div>
       <form
         className="add-row"
         onSubmit={(e) => {
           e.preventDefault();
           guard(async () => {
-            await actions.save('projects', { path: path.trim() });
+            const p: any = await actions.save('projects', { path: path.trim(), create: mode === 'create' });
             setPath('');
+            if (p?.id) setOpenId(p.id);
           })();
         }}
       >
-        <input placeholder={`${t.folder}  (/Users/you/code/my-app)`} value={path} onChange={(e) => setPath(e.target.value)} />
+        <input placeholder={mode === 'import' ? `${t.folder}  (/Users/you/code/my-app)` : `${t.newFolderHint}  (/Users/you/code/new-app)`} value={path} onChange={(e) => setPath(e.target.value)} />
         {pickFolder && (
           <button type="button" className="btn" onClick={async () => setPath((await pickFolder()) || path)}>
             <Icon name="folder" size={14} />
           </button>
         )}
-        <button className="btn primary" disabled={!check?.exists}>
-          <Icon name="plus" size={14} /> {t.addProject}
+        <button className="btn primary" disabled={!canSubmit}>
+          <Icon name="plus" size={14} /> {mode === 'import' ? t.addProject : t.newEmpty}
         </button>
       </form>
-      <p className="small muted add-hint">{check ? (check.exists ? (check.git ? `✓ ${t.gitRepo}` : `✓ ${t.plainFolder}`) : t.missingFolder) : ' '}</p>
+      <p className="small muted add-hint">
+        {mode === 'import'
+          ? check
+            ? check.exists
+              ? check.git
+                ? `✓ ${t.gitRepo}`
+                : `✓ ${t.plainFolder}`
+              : t.missingFolder
+            : ' '
+          : check?.exists
+            ? '✗ exists'
+            : ' '}
+      </p>
       {error && <div className="error-line">{error}</div>}
       <div className="rows">
         {state.projects.map((p: Project) => {
           const n = state.todos.filter((x) => x.projectId === p.id);
           return (
-            <div key={p.id} className="row-card row-inline">
+            <div key={p.id} className="row-card row-inline clickable" onClick={() => setOpenId(p.id)}>
               <Icon name="folder" size={18} />
               <div className="grow">
                 <strong>{p.name}</strong>
@@ -159,7 +282,14 @@ export function ProjectsPage({ state }: { state: State }) {
               <span className="muted small">
                 {n.length} {t.todos.toLowerCase()}
               </span>
-              <button className="icon-btn" title={t.delete} onClick={guard(() => actions.remove('projects', p.id))}>
+              <button
+                className="icon-btn"
+                title={t.delete}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  guard(() => actions.remove('projects', p.id))();
+                }}
+              >
                 <Icon name="trash" size={15} />
               </button>
             </div>
@@ -256,28 +386,96 @@ export function SchedulesPage({ state }: { state: State }) {
 }
 
 // ---------------- Usage ----------------
+function Heatmap({ runs }: { runs: State['runs'] }) {
+  const t = useT();
+  const lang = useLang();
+  const counts = new Map<string, number>();
+  for (const r of runs) {
+    const k = new Date(r.startedAt).toDateString();
+    counts.set(k, (counts.get(k) || 0) + 1);
+  }
+  // 53 columns of weeks ending this week, Monday first.
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const start = new Date(today);
+  start.setDate(start.getDate() - ((today.getDay() + 6) % 7) - 52 * 7);
+  const max = Math.max(1, ...counts.values());
+  const weeks = [...Array(53)].map((_, w) =>
+    [...Array(7)].map((_, d) => {
+      const day = new Date(start);
+      day.setDate(start.getDate() + w * 7 + d);
+      const n = counts.get(day.toDateString()) || 0;
+      return { day, n, future: day > today };
+    }),
+  );
+  const level = (n: number) => (n === 0 ? 0 : Math.min(4, Math.ceil((n / max) * 4)));
+  return (
+    <div className="heatmap-wrap">
+      <div className="heatmap">
+        {weeks.map((wk, i) => (
+          <div key={i} className="hm-col">
+            {wk.map(({ day, n, future }) => (
+              <span key={day.getTime()} className={`hm l${level(n)} ${future ? 'future' : ''}`} title={`${day.toLocaleDateString(lang === 'zh' ? 'zh-CN' : undefined)} · ${n}`} />
+            ))}
+          </div>
+        ))}
+      </div>
+      <div className="hm-legend muted tiny">
+        {t.less}
+        {[0, 1, 2, 3, 4].map((l) => (
+          <span key={l} className={`hm l${l}`} />
+        ))}
+        {t.more}
+      </div>
+    </div>
+  );
+}
+
 export function UsagePage({ state }: { state: State }) {
   const t = useT();
   const lang = useLang();
-  const runs = state.runs;
+  const [range, setRange] = useState<7 | 30 | 365>(7);
+  const since = Date.now() - range * 864e5;
+  const runs = state.runs.filter((r) => Date.parse(r.startedAt) >= since);
   const sum = (f: (r: (typeof runs)[number]) => number, rs = runs) => rs.reduce((s, r) => s + f(r), 0);
   const fmt = (n: number) => new Intl.NumberFormat(lang === 'zh' ? 'zh-CN' : 'en', { notation: 'compact' }).format(n);
-  // Last 14 days of agent time.
-  const days = [...Array(14)].map((_, i) => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    d.setDate(d.getDate() - (13 - i));
-    const end = d.getTime() + 864e5;
-    const rs = runs.filter((r) => Date.parse(r.startedAt) >= d.getTime() && Date.parse(r.startedAt) < end);
-    return { d, ms: sum((r) => r.durationMs, rs), n: rs.length };
+  // Bars: one per day for 7/30 days, one per month for a year.
+  const buckets =
+    range === 365
+      ? [...Array(12)].map((_, i) => {
+          const d = new Date();
+          d.setDate(1);
+          d.setHours(0, 0, 0, 0);
+          d.setMonth(d.getMonth() - (11 - i));
+          const end = new Date(d);
+          end.setMonth(end.getMonth() + 1);
+          return { start: d.getTime(), end: end.getTime(), label: String(d.getMonth() + 1) };
+        })
+      : [...Array(range)].map((_, i) => {
+          const d = new Date();
+          d.setHours(0, 0, 0, 0);
+          d.setDate(d.getDate() - (range - 1 - i));
+          return { start: d.getTime(), end: d.getTime() + 864e5, label: String(d.getDate()) };
+        });
+  const bars = buckets.map((b) => {
+    const rs = runs.filter((r) => Date.parse(r.startedAt) >= b.start && Date.parse(r.startedAt) < b.end);
+    return { ...b, ms: sum((r) => r.durationMs, rs), n: rs.length };
   });
-  const max = Math.max(1, ...days.map((d) => d.ms));
+  const max = Math.max(1, ...bars.map((d) => d.ms));
   return (
     <div className="page">
-      <PageHead title={t.usage} sub={t.usageSub} />
+      <PageHead title={t.usage} sub={t.usageSub}>
+        <div className="seg">
+          {([7, 30, 365] as const).map((r) => (
+            <button key={r} className={range === r ? 'on' : ''} onClick={() => setRange(r)}>
+              {r === 7 ? t.last7 : r === 30 ? t.last30 : t.lastYear}
+            </button>
+          ))}
+        </div>
+      </PageHead>
       <div className="stats">
         <div className="stat">
-          <span className="muted small">{t.runs}</span>
+          <span className="muted small">{t.modelCalls}</span>
           <strong>{runs.length}</strong>
         </div>
         <div className="stat">
@@ -297,14 +495,16 @@ export function UsagePage({ state }: { state: State }) {
           <strong>{runs.length ? Math.round((runs.filter((r) => r.ok).length / runs.length) * 100) : 0}%</strong>
         </div>
       </div>
-      <div className="chart" role="img" aria-label="Agent time per day, last 14 days">
-        {days.map(({ d, ms, n }) => (
-          <div key={d.getTime()} className="bar-col" title={`${d.toLocaleDateString()} · ${n} · ${duration(ms)}`}>
+      <div className="chart" role="img" aria-label="Agent time per period">
+        {bars.map(({ start, label, ms, n }) => (
+          <div key={start} className="bar-col" title={`${new Date(start).toLocaleDateString()} · ${n} · ${duration(ms)}`}>
             <div className="bar" style={{ height: `${(ms / max) * 100}%` }} />
-            <span className="muted tiny">{d.getDate()}</span>
+            <span className="muted tiny">{label}</span>
           </div>
         ))}
       </div>
+      <h2>{t.activity}</h2>
+      <Heatmap runs={state.runs} />
       <h2>{t.byAgent}</h2>
       <table className="table">
         <thead>
@@ -363,7 +563,30 @@ export function UsagePage({ state }: { state: State }) {
 }
 
 // ---------------- Settings ----------------
-export function SettingsPage({ state, theme, setTheme, lang, setLang }: { state: State; theme: string; setTheme: (v: string) => void; lang: Lang; setLang: (l: Lang) => void }) {
+function CopyLine({ text }: { text: string }) {
+  const t = useT();
+  const [done, setDone] = useState(false);
+  return (
+    <div className="copy-line">
+      <code className="mono">{text}</code>
+      <button
+        className="btn"
+        onClick={() =>
+          navigator.clipboard?.writeText(text).then(() => {
+            setDone(true);
+            setTimeout(() => setDone(false), 1500);
+          })
+        }
+      >
+        <Icon name="copy" size={13} /> {done ? t.copied : t.copy}
+      </button>
+    </div>
+  );
+}
+
+export const FONT_SIZES = ['90', '100', '110', '120', '135'];
+
+export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setFont }: { state: State; theme: string; setTheme: (v: string) => void; lang: Lang; setLang: (l: Lang) => void; font: string; setFont: (v: string) => void }) {
   const t = useT();
   const s = state.settings;
   const set = (patch: Partial<typeof s>) => actions.settings(patch);
@@ -412,7 +635,7 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang }: { state:
         <h2>{t.runtimes}</h2>
         {state.runtimes.map((r) => (
           <div key={r.id} className="setting">
-            <span>
+            <span className="inline-row">
               <span className={`status-dot ${r.available ? 'ok' : ''}`} /> {r.name}
             </span>
             <span className="muted small mono">{r.available ? r.version : t.notInstalled}</span>
@@ -443,10 +666,24 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang }: { state:
             ))}
           </div>
         </label>
+        <label className="setting">
+          <span>{t.fontSize}</span>
+          <div className="seg">
+            {FONT_SIZES.map((k) => (
+              <button key={k} className={font === k ? 'on' : ''} onClick={() => setFont(k)} style={{ fontSize: `${(Number(k) / 100) * 12}px` }}>
+                A
+              </button>
+            ))}
+          </div>
+        </label>
         <div className="setting">
           <span>{t.data}</span>
           <span className="muted small mono">{state.dataDir}</span>
         </div>
+        <h2>{t.mcp}</h2>
+        <p className="muted small">{t.mcpSub}</p>
+        <CopyLine text={`claude mcp add crewboard -- node ${state.mcpPath}`} />
+        <CopyLine text={`codex mcp add crewboard -- node ${state.mcpPath}`} />
         <h2>{t.shortcuts}</h2>
         <div className="shortcuts muted small">
           <span><kbd>⌘K</kbd> {t.search}</span>

@@ -10,12 +10,15 @@ export interface Todo {
 export interface Agent { id: string; name: string; role: string; runtime: string; model: string; color: string }
 export interface Project { id: string; name: string; path: string; git?: boolean }
 export interface Schedule { id: string; title: string; description: string; projectId?: string | null; agentId?: string | null; everyMinutes: number; enabled: boolean; mode: 'plan' | 'run'; nextAt?: string; lastAt?: string }
-export interface ChiefMessage { id: string; role: 'user' | 'chief'; text: string; at: string; todoIds?: string[]; error?: boolean }
+export interface ChiefMessage { id: string; role: 'user' | 'chief'; text: string; at: string; todoIds?: string[]; error?: boolean; topicId?: string }
+export interface Topic { id: string; title: string; archived: boolean; createdAt: string; updatedAt: string }
+export interface FileEntry { name: string; dir: boolean; path: string }
+export interface Commit { hash: string; author: string; date: string; subject: string }
 export interface Run { id: string; todoId: string; number: number; agentId?: string; runtime: string; kind: string; ok: boolean; startedAt: string; durationMs: number; inputTokens: number; outputTokens: number; costUsd: number }
 export interface Runtime { id: string; name: string; available: boolean; version: string }
 export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean }
 export interface State {
-  settings: Settings; projects: Project[]; agents: Agent[]; todos: Todo[]; chief: ChiefMessage[]; chiefBusy: boolean;
+  settings: Settings; projects: Project[]; agents: Agent[]; todos: Todo[]; chief: ChiefMessage[]; chiefBusy: boolean; topics: Topic[]; mcpPath: string;
   schedules: Schedule[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;
 }
 
@@ -118,8 +121,13 @@ export function useLive(todo: Todo | undefined) {
 }
 
 export const actions = {
-  say: (text: string, projectId?: string | null) => api('POST', '/chief', { text, projectId }),
-  clearChat: () => api('DELETE', '/chief'),
+  say: (text: string, projectId?: string | null, topicId?: string | null) => api('POST', '/chief', { text, projectId, topicId }),
+  newTopic: () => api<Topic>('POST', '/topics', {}),
+  updateTopic: (id: string, patch: Partial<Topic>) => api<Topic>('PATCH', `/topics/${id}`, patch),
+  deleteTopic: (id: string) => api('DELETE', `/topics/${id}`),
+  projectFiles: (id: string, dir = '') => api<FileEntry[]>('GET', `/projects/${id}/files?dir=${encodeURIComponent(dir)}`),
+  projectFile: (id: string, path: string) => api<{ path: string; size: number; binary: boolean; truncated: boolean; text: string }>('GET', `/projects/${id}/file?path=${encodeURIComponent(path)}`),
+  projectHistory: (id: string) => api<Commit[]>('GET', `/projects/${id}/history`),
   createTodo: (t: Partial<Todo> & { start?: boolean }) => api<Todo>('POST', '/todos', t),
   updateTodo: (id: string, patch: Partial<Todo>) => api('PATCH', `/todos/${id}`, patch),
   deleteTodo: (id: string) => api('DELETE', `/todos/${id}`),

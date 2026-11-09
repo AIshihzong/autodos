@@ -31,6 +31,7 @@ export function defaultData() {
     ],
     todos: [],
     chief: [],
+    topics: [],
     schedules: [],
     runs: [],
   };
@@ -50,7 +51,13 @@ export class Store extends EventEmitter {
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       const base = defaultData();
-      return { ...base, ...raw, settings: { ...base.settings, ...(raw.settings || {}) } };
+      const data = { ...base, ...raw, settings: { ...base.settings, ...(raw.settings || {}) } };
+      // Older data had one conversation: give it a topic.
+      if (!data.topics.length && data.chief.length) {
+        data.topics.push({ id: 'tp_main', title: (data.chief.find((m) => m.role === 'user')?.text || '').slice(0, 48), archived: false, createdAt: data.chief[0].at, updatedAt: now() });
+        for (const m of data.chief) m.topicId = m.topicId || 'tp_main';
+      }
+      return data;
     } catch {
       return defaultData();
     }

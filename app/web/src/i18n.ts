@@ -25,6 +25,18 @@ const en = {
   worktrees: 'Isolated worktree per todo', autoStart: 'Start todos as soon as the lead files them', planFirstDefault: 'Plan first by default (stop at Confirm before changing files)',
   runtimes: 'Detected runtimes', rescan: 'Rescan', notInstalled: 'not installed', appearance: 'Appearance', theme: 'Theme', language: 'Language', light: 'Light', dark: 'Dark', system: 'System', data: 'Data folder',
   offline: 'Reconnecting to the server…', shortcuts: 'Shortcuts',
+  setupTitle: 'Get the team ready', setupRuntime: 'Pick how agents run', setupRuntimeHint: 'install Claude Code or Codex, or use the demo', setupTeam: 'Set up your agent team', setupProject: 'Add a project', setupFirst: 'Give the lead a first request', hide: 'Hide',
+  starterImport: 'Use a project I already have', starterImportSub: 'Point Crewboard at a folder on this Mac',
+  starterGame: 'Make a small browser game', starterGameSub: 'A quick first run to see the flow',
+  starterGamePrompt: 'Make a small snake game in a single index.html: arrow keys, score, and a restart button',
+  starterDigest: 'A daily news digest page', starterDigestSub: 'Shows how a schedule reruns work every day',
+  starterDigestPrompt: 'Every day, build digest.html: a clean one-page summary of the top 10 Hacker News stories with one line each',
+  starterDemo: 'Try it with the demo runtime', starterDemoSub: 'Simulated agents, no cost, nothing changes on disk',
+  topics: 'Conversations', newTopic: 'New conversation', archive: 'Archive', archived: 'Archived', restore: 'Restore',
+  last7: '7 days', last30: '30 days', lastYear: 'Year', activity: 'Activity', less: 'Less', more: 'More', modelCalls: 'Agent turns',
+  fontSize: 'Text size', mcp: 'Connect over MCP', mcpSub: 'Let Claude Code, Codex or Cursor read and update this board. Run this once:', copy: 'Copy', copied: 'Copied',
+  files: 'Files', history: 'History', newEmpty: 'New empty project', importExisting: 'Existing folder', back: 'Back', pickFile: 'Pick a file to view', binaryFile: 'Binary file, not shown', truncatedFile: 'Showing the first 200 KB', newFolderHint: 'Absolute path for the new folder', open: 'Open',
+  collapseChat: 'Hide conversation', expandChat: 'Show conversation',
 };
 export type Dict = typeof en;
 
@@ -53,6 +65,18 @@ const zh: Dict = {
   worktrees: '每个任务使用独立 worktree', autoStart: '主管建好任务后立即开始', planFirstDefault: '默认先出计划（改文件前停在“待确认”）',
   runtimes: '检测到的运行时', rescan: '重新检测', notInstalled: '未安装', appearance: '外观', theme: '主题', language: '语言', light: '浅色', dark: '深色', system: '跟随系统', data: '数据目录',
   offline: '正在重新连接服务器…', shortcuts: '快捷键',
+  setupTitle: '让团队准备就绪', setupRuntime: '选择智能体的运行方式', setupRuntimeHint: '安装 Claude Code 或 Codex，或先用演示模式', setupTeam: '设置智能体团队', setupProject: '添加一个项目', setupFirst: '给主管提第一个需求', hide: '隐藏',
+  starterImport: '导入我已有的项目', starterImportSub: '选这台电脑上的一个文件夹',
+  starterGame: '做一个网页小游戏', starterGameSub: '快速跑一遍，熟悉流程',
+  starterGamePrompt: '用一个 index.html 做一个贪吃蛇小游戏：方向键控制、显示分数、有重新开始按钮',
+  starterDigest: '做一个每日资讯摘要页', starterDigestSub: '体验定时任务每天自动重跑',
+  starterDigestPrompt: '每天生成 digest.html：把 Hacker News 前 10 条新闻整理成简洁的单页摘要，每条一句话',
+  starterDemo: '用演示模式试一试', starterDemoSub: '模拟智能体，不花钱，也不改动文件',
+  topics: '对话', newTopic: '新对话', archive: '归档', archived: '已归档', restore: '恢复',
+  last7: '近 7 天', last30: '30 天', lastYear: '一年', activity: '活跃度', less: '少', more: '多', modelCalls: '智能体轮次',
+  fontSize: '字号', mcp: 'MCP 接入', mcpSub: '让 Claude Code、Codex 或 Cursor 读写这个看板。运行一次即可：', copy: '复制', copied: '已复制',
+  files: '文件', history: '历史', newEmpty: '新建空项目', importExisting: '已有文件夹', back: '返回', pickFile: '选择一个文件查看', binaryFile: '二进制文件，不显示', truncatedFile: '只显示前 200 KB', newFolderHint: '新文件夹的绝对路径', open: '打开',
+  collapseChat: '收起对话', expandChat: '展开对话',
 };
 
 export const dicts = { en, zh };

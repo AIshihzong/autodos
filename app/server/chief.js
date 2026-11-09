@@ -37,6 +37,15 @@ export function labelsFor(text) {
   return l;
 }
 
+/** Questions and small talk that should be answered, not filed as work. */
+export function isChat(text) {
+  const s = text.trim();
+  if (/^(hi|hello|hey|thanks|thank you|你好|您好|嗨|谢谢|多谢)[\s!！.。]*$/i.test(s)) return true;
+  const question = /[?？]\s*$/.test(s) || /^(who|what|why|how|can you|do you|are you|你是|你能|你会|什么|为什么|怎么|如何)/i.test(s);
+  const work = /\b(add|build|make|fix|create|implement|write|update|remove|refactor|deploy|set up)\b|做|加|修|写|建|改|实现|部署|删除|重构/i.test(s);
+  return question && !work && s.length < 120;
+}
+
 /** Heuristic split used when no AI runtime is available for the Lead. */
 export function splitRequest(text) {
   let clean = text.trim();
@@ -79,42 +88,94 @@ export class Chief {
     runner.on('phase', (t, from) => this.#onPhase(t, from));
   }
 
+  /** The topic a message belongs to: the given one, else the newest open topic (created if none). */
+  topic(topicId) {
+    const d = this.store.data;
+    let tp = topicId && d.topics.find((x) => x.id === topicId);
+    if (!tp) tp = d.topics.filter((x) => !x.archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    if (!tp) {
+      tp = { id: id('tp'), title: '', archived: false, createdAt: now(), updatedAt: now() };
+      d.topics.push(tp);
+    }
+    return tp;
+  }
+
   say(text, extra = {}) {
-    const m = { id: id('c'), role: 'chief', text, at: now(), ...extra };
+    const tp = this.topic(extra.topicId);
+    const m = { id: id('c'), role: 'chief', text, at: now(), ...extra, topicId: tp.id };
+    tp.updatedAt = now();
     this.store.data.chief.push(m);
-    if (this.store.data.chief.length > 500) this.store.data.chief.splice(0, 100);
+    if (this.store.data.chief.length > 2000) this.store.data.chief.splice(0, 200);
     this.store.changed();
     return m;
   }
 
-  async handle(text, { projectId } = {}) {
+  async handle(text, { projectId, topicId } = {}) {
     const d = this.store.data;
-    d.chief.push({ id: id('c'), role: 'user', text, at: now() });
+    const tp = this.topic(topicId);
+    if (!tp.title) tp.title = text.replace(/\s+/g, ' ').slice(0, 48);
+    tp.archived = false;
+    tp.updatedAt = now();
+    topicId = tp.id;
+    d.chief.push({ id: id('c'), role: 'user', text, at: now(), topicId });
     this.store.changed();
     const cn = zh(text);
+    const say = (msg, extra = {}) => this.say(msg, { ...extra, topicId });
+
+    // "Run X every day" becomes a schedule (and a first run now).
+    const every = parseEvery(text);
+    if (every) {
+      const title = every.rest || text;
+      const agent = pickAgent(d.agents, title);
+      const s = {
+        id: id('sc'),
+        title: title.charAt(0).toUpperCase() + title.slice(1),
+        description: '',
+        everyMinutes: every.minutes,
+        enabled: true,
+        mode: 'run',
+        agentId: agent?.id,
+        projectId: projectId || d.projects[0]?.id || null,
+        nextAt: new Date(Date.now() + every.minutes * 60000).toISOString(),
+        lastAt: now(),
+      };
+      d.schedules.push(s);
+      const t = this.#create({ title: s.title }, s.projectId, topicId);
+      t.scheduleId = s.id;
+      t.labels = ['scheduled'];
+      if (t.phase === 'todo') this.runner.start(t);
+      return say(
+        cn
+          ? `⏰ 好的，已设为每 ${every.label} 运行一次“${s.title}”，第一轮 #${t.number} 现在开始。可以在“定时任务”里修改。`
+          : `⏰ Done: “${s.title}” will run every ${every.label}. The first run, #${t.number}, starts now. Change it under Schedules.`,
+        { todoIds: [t.id] },
+      );
+    }
 
     // A few direct commands, so you can drive the board from the conversation.
     if (/^(ship it|merge (them|all|it)|looks good|lgtm|全部合并|合并吧|上线吧|可以了)[\s.!。！]*$/i.test(text.trim())) {
       const ready = d.todos.filter((t) => t.phase === 'review');
-      if (!ready.length) return this.say(cn ? '现在没有等待审核的任务。' : 'Nothing is waiting for review right now.');
+      if (!ready.length) return say(cn ? '现在没有等待审核的任务。' : 'Nothing is waiting for review right now.');
       const done = [];
       for (const t of ready) {
         try {
           await this.runner.complete(t, { merge: true });
           done.push(`#${t.number}`);
         } catch (e) {
-          this.say(`#${t.number}: ${e.message}`);
+          say(`#${t.number}: ${e.message}`);
         }
       }
-      return this.say(cn ? `✅ 已完成 ${done.join('、')}。` : `✅ Completed ${done.join(', ')}.`);
+      return say(cn ? `✅ 已完成 ${done.join('、')}。` : `✅ Completed ${done.join(', ')}.`);
     }
-    if (/^(status|progress|what'?s going on|进度|状态)\??$/i.test(text.trim())) return this.say(this.#status(cn));
+    if (/^(status|progress|what'?s going on|进度|状态)\??$/i.test(text.trim())) return say(this.#status(cn));
 
     this.busy = true;
     this.store.changed();
     try {
       const plan = await this.#split(text, projectId);
-      const created = plan.todos.map((p) => this.#create(p, projectId));
+      // A question or small talk gets an answer, not a todo.
+      if (!plan.todos?.length) return say(plan.reply || this.#intro(cn));
+      const created = plan.todos.map((p) => this.#create(p, projectId, topicId));
       const list = created.map((t) => `#${t.number} ${t.title} → ${this.store.agent(t.agentId)?.name || '—'}`).join('\n');
       const reply =
         plan.reply ||
@@ -125,16 +186,16 @@ export class Chief {
           : cn
             ? '收到，已建好任务：'
             : 'On it. Filed it as:');
-      this.say(`${reply}\n${list}`, { todoIds: created.map((t) => t.id) });
+      say(`${reply}\n${list}`, { todoIds: created.map((t) => t.id) });
     } catch (e) {
-      this.say((cn ? '出错了：' : 'Something went wrong: ') + e.message, { error: true });
+      say((cn ? '出错了：' : 'Something went wrong: ') + e.message, { error: true });
     } finally {
       this.busy = false;
       this.store.changed();
     }
   }
 
-  #create(p, projectId) {
+  #create(p, projectId, topicId) {
     const d = this.store.data;
     const agent = (p.agent && d.agents.find((a) => a.name.toLowerCase() === String(p.agent).toLowerCase())) || pickAgent(d.agents, `${p.title} ${p.description || ''}`);
     const t = newTodo(this.store, {
@@ -145,6 +206,7 @@ export class Chief {
       projectId: projectId || d.projects[0]?.id || null,
       mode: d.settings.planFirst ? 'plan' : 'run',
     });
+    t.topicId = topicId;
     if (d.settings.autoStart) this.runner.start(t);
     return t;
   }
@@ -152,7 +214,7 @@ export class Chief {
   async #split(text, projectId) {
     const d = this.store.data;
     const runtimeId = resolveRuntime(d.settings.chiefRuntime);
-    if (runtimeId === 'demo') return { todos: splitRequest(text) };
+    if (runtimeId === 'demo') return isChat(text) ? { todos: [] } : { todos: splitRequest(text) };
     const agents = d.agents.map((a) => `- ${a.name}: ${a.role}`).join('\n');
     const prompt = `You are the lead of a small software team. Turn the person's request into 1-6 independent todos that can run in parallel, and assign each to the best teammate.
 
@@ -161,6 +223,8 @@ ${agents}
 
 Request:
 ${text}
+
+If the message is a question, a greeting or small talk rather than a piece of work, answer it briefly in "reply" and return "todos": [].
 
 Answer with JSON only, no prose and no code fence:
 {"reply": "one short sentence to the person, in the language they wrote in", "todos": [{"title": "imperative, under 80 chars", "description": "what done looks like", "agent": "exact teammate name", "labels": ["feature"|"bug"|"infra"|"docs"|...]}]}`;
@@ -172,7 +236,13 @@ Answer with JSON only, no prose and no code fence:
     } catch (e) {
       this.say(`(${runtimeId} could not plan this, falling back to a simple split: ${e.message.slice(0, 160)})`);
     }
-    return { todos: splitRequest(text) };
+    return isChat(text) ? { todos: [] } : { todos: splitRequest(text) };
+  }
+
+  #intro(cn) {
+    return cn
+      ? '我是主管。告诉我你想做成什么，我会拆成任务分给团队里的智能体并行去做，做完请你确认或审核。也可以说“进度”看状态，说“每天……”设定时任务。'
+      : "I'm the lead. Tell me what you want built and I'll split it into todos for the agents on your team, run them in parallel, and bring them back for you to confirm or review. Say “status” for progress, or “every day …” to schedule work.";
   }
 
   #status(cn) {
@@ -186,14 +256,59 @@ Answer with JSON only, no prose and no code fence:
   #onPhase(t, from) {
     const ref = `#${t.number} ${t.title}`;
     const cn = zh(t.title);
-    if (t.phase === 'confirm') this.say(cn ? `📝 ${ref} 的计划写好了，等你确认。` : `📝 ${ref}: plan is ready for you to confirm.`, { todoIds: [t.id] });
-    else if (t.phase === 'review') this.say(cn ? `✅ ${ref} 完成了，等你审核。` : `✅ ${ref} is ready for your review.`, { todoIds: [t.id] });
-    else if (t.phase === 'failed') this.say(cn ? `⚠️ ${ref} 失败了：${t.error || ''}` : `⚠️ ${ref} failed: ${t.error || ''}`, { todoIds: [t.id], error: true });
+    const topicId = t.topicId;
+    if (t.phase === 'confirm') this.say(cn ? `📝 ${ref} 的计划写好了，等你确认。` : `📝 ${ref}: plan is ready for you to confirm.`, { todoIds: [t.id], topicId });
+    else if (t.phase === 'review') this.say(cn ? `✅ ${ref} 完成了，等你审核。` : `✅ ${ref} is ready for your review.`, { todoIds: [t.id], topicId });
+    else if (t.phase === 'failed') this.say(cn ? `⚠️ ${ref} 失败了：${t.error || ''}` : `⚠️ ${ref} failed: ${t.error || ''}`, { todoIds: [t.id], error: true, topicId });
     else if (t.phase === 'done' && from === 'review') {
       const open = this.store.data.todos.filter((x) => !['done', 'closed'].includes(x.phase)).length;
-      if (!open) this.say(zh(t.title) ? '🚀 全部任务都完成了。' : '🚀 Everything is done.');
+      if (!open) this.say(zh(t.title) ? '🚀 全部任务都完成了。' : '🚀 Everything is done.', { topicId });
     }
   }
+}
+
+const UNITS = [
+  [/(?:分钟|minutes?|mins?)/i, 1, '分钟', 'minutes'],
+  [/(?:小时|hours?|hrs?)/i, 60, '小时', 'hours'],
+  [/(?:天|days?)/i, 1440, '天', 'days'],
+];
+
+/** Recognise "every day / 每天 / every 2 hours / 每隔 30 分钟 / hourly / weekly". Returns { minutes, label, rest } or null. */
+export function parseEvery(text) {
+  const cn = zh(text);
+  const fixed = [
+    [/(?:every\s*day|daily|each\s*day|每天|每日)/i, 1440, '天', 'day'],
+    [/(?:every\s*hour|hourly|每小时|每个小时)/i, 60, '小时', 'hour'],
+    [/(?:every\s*week|weekly|每周|每星期)/i, 10080, '周', 'week'],
+  ];
+  const n = text.match(/(?:every|每隔|每)\s*(\d+)\s*(分钟|小时|天|minutes?|mins?|hours?|hrs?|days?)/i);
+  let minutes = 0;
+  let label = '';
+  let match = '';
+  if (n) {
+    const u = UNITS.find(([re]) => re.test(n[2]));
+    minutes = Number(n[1]) * u[1];
+    label = cn ? `${n[1]} ${u[2]}` : `${n[1]} ${u[3]}`;
+    match = n[0];
+  } else {
+    for (const [re, m, zhL, enL] of fixed) {
+      const f = text.match(re);
+      if (f) {
+        minutes = m;
+        label = cn ? zhL : enL;
+        match = f[0];
+        break;
+      }
+    }
+  }
+  if (!minutes) return null;
+  const rest = text
+    .replace(match, ' ')
+    .replace(/^\s*(?:please|请|帮我|麻烦)?\s*/i, '')
+    .replace(/\s*(?:一次|运行一次|跑一次|run|once)?[\s,，。.!！]*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { minutes, label, rest };
 }
 
 export function newTodo(store, fields) {

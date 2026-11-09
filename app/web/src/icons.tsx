@@ -23,6 +23,9 @@ const paths: Record<string, string> = {
   spark: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z',
   globe: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
   chat: 'M4 5h16v11H9l-5 4z',
+  archive: 'M3 5h18v4H3zM5 9v10h14V9M10 13h4',
+  file: 'M6 3h8l4 4v14H6zM14 3v4h4',
+  copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
 };
 
 export function Icon({ name, size = 16, className }: { name: keyof typeof paths | string; size?: number; className?: string }) {

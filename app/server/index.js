@@ -7,7 +7,7 @@ import { Store, id, now } from './store.js';
 import { Runner, PHASES } from './runner.js';
 import { Chief, newTodo, pickAgent, labelsFor } from './chief.js';
 import { detectRuntimes } from './runtimes.js';
-import { isGitRepo } from './git.js';
+import { isGitRepo, git } from './git.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(here, '..', 'dist');
@@ -62,7 +62,9 @@ export function createApp({ dataDir } = {}) {
       projects: d.projects,
       agents: d.agents,
       todos: d.todos,
-      chief: d.chief.slice(-200),
+      chief: d.chief.slice(-600),
+      topics: d.topics,
+      mcpPath: path.join(here, '..', 'mcp', 'server.js'),
       chiefBusy: chief.busy,
       schedules: d.schedules,
       runs: d.runs.slice(-1000),
@@ -122,13 +124,64 @@ export function createApp({ dataDir } = {}) {
     }
     if (res === 'chief' && method === 'POST') {
       if (!body.text?.trim()) throw new HttpError(400, 'Empty message');
-      chief.handle(body.text.trim(), { projectId: body.projectId }); // runs in background; progress arrives as events
+      chief.handle(body.text.trim(), { projectId: body.projectId, topicId: body.topicId }); // runs in background; progress arrives as events
       return { ok: true };
     }
-    if (res === 'chief' && method === 'DELETE') {
-      store.data.chief = [];
-      store.changed();
-      return { ok: true };
+    if (res === 'topics') {
+      if (method === 'POST' && !rid) {
+        const tp = { id: id('tp'), title: body.title || '', archived: false, createdAt: now(), updatedAt: now() };
+        store.data.topics.push(tp);
+        store.changed();
+        return tp;
+      }
+      const tp = store.data.topics.find((x) => x.id === rid);
+      if (!tp) throw new HttpError(404, 'No such topic');
+      if (method === 'PATCH') {
+        if ('title' in body) tp.title = String(body.title).slice(0, 80);
+        if ('archived' in body) tp.archived = !!body.archived;
+        store.changed();
+        return tp;
+      }
+      if (method === 'DELETE') {
+        store.data.topics = store.data.topics.filter((x) => x !== tp);
+        store.data.chief = store.data.chief.filter((m) => m.topicId !== tp.id);
+        store.changed();
+        return { ok: true };
+      }
+    }
+    if (res === 'projects' && rid && method === 'GET') {
+      const project = store.project(rid);
+      if (!project) throw new HttpError(404, 'No such project');
+      const root = fs.realpathSync(project.path);
+      const inside = (rel = '') => {
+        const p = fs.realpathSync(path.resolve(root, rel));
+        if (p !== root && !p.startsWith(root + path.sep)) throw new HttpError(400, 'Path is outside the project');
+        return p;
+      };
+      if (sub === 'files') {
+        const dir = inside(url.searchParams.get('dir') || '');
+        return fs
+          .readdirSync(dir, { withFileTypes: true })
+          .filter((e) => !['.git', 'node_modules', '.DS_Store'].includes(e.name))
+          .map((e) => ({ name: e.name, dir: e.isDirectory(), path: path.relative(root, path.join(dir, e.name)) }))
+          .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+      }
+      if (sub === 'file') {
+        const file = inside(url.searchParams.get('path') || '');
+        const st = fs.statSync(file);
+        if (st.isDirectory()) throw new HttpError(400, 'That is a folder');
+        const buf = fs.readFileSync(file).subarray(0, 200_000);
+        const binary = buf.includes(0);
+        return { path: path.relative(root, file), size: st.size, binary, truncated: st.size > buf.length, text: binary ? '' : buf.toString('utf8') };
+      }
+      if (sub === 'history') {
+        if (!(await isGitRepo(root))) return [];
+        const out = await git(root, ['log', '-n', '40', '--date=iso-strict', '--pretty=format:%h%x1f%an%x1f%ad%x1f%s']);
+        return out.split('\n').filter(Boolean).map((l) => {
+          const [hash, author, date, subject] = l.split('\x1f');
+          return { hash, author, date, subject };
+        });
+      }
     }
 
     if (res === 'todos') {
@@ -207,6 +260,17 @@ export function createApp({ dataDir } = {}) {
       if (res !== name) continue;
       if (method === 'POST' && !rid) {
         if (name === 'projects') {
+          if (body.create) {
+            // New empty project: make the folder, start a git repository with a README.
+            if (!body.path || !path.isAbsolute(body.path)) throw new HttpError(400, 'Give an absolute folder path');
+            if (fs.existsSync(body.path) && fs.readdirSync(body.path).length) throw new HttpError(400, 'That folder already exists and is not empty');
+            fs.mkdirSync(body.path, { recursive: true });
+            fs.writeFileSync(path.join(body.path, 'README.md'), `# ${path.basename(body.path)}\n`);
+            await git(body.path, ['init', '-q']);
+            await git(body.path, ['add', '-A']);
+            await git(body.path, ['-c', 'user.name=Crewboard', '-c', 'user.email=crewboard@localhost', 'commit', '-qm', 'Initial commit']);
+            delete body.create;
+          }
           if (!body.path || !fs.existsSync(body.path)) throw new HttpError(400, 'That folder does not exist');
           body.git = await isGitRepo(body.path);
         }

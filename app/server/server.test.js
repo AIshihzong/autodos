@@ -164,3 +164,43 @@ test('a todo with unmerged worktree changes is not silently marked done outside 
   const r2 = await call('POST', `/todos/${t.number}/action`, { action: 'done', merge: false });
   assert.equal(r2.status, 200);
 });
+
+test('conversations: messages stay in their topic, and "every day" becomes a schedule', async () => {
+  const { body: tp } = await call('POST', '/topics', {});
+  await call('POST', '/chief', { text: '每天检查依赖有没有安全更新', topicId: tp.id });
+  const s = await waitFor(async () => {
+    const st = (await call('GET', '/state')).body;
+    return st.chief.some((m) => m.topicId === tp.id && m.role === 'chief') && st;
+  });
+  const sched = s.schedules.find((x) => x.title.includes('检查依赖'));
+  assert.ok(sched, 'schedule created');
+  assert.equal(sched.everyMinutes, 1440);
+  assert.ok(s.todos.some((x) => x.scheduleId === sched.id), 'first run filed');
+  assert.equal(s.topics.find((x) => x.id === tp.id).title.startsWith('每天'), true);
+  await call('PATCH', `/topics/${tp.id}`, { archived: true });
+  assert.equal((await call('GET', '/state')).body.topics.find((x) => x.id === tp.id).archived, true);
+});
+
+test('new empty project, file browser and history', async () => {
+  const dir = path.join(tmp, 'fresh-app');
+  const { status, body: p } = await call('POST', '/projects', { path: dir, create: true });
+  assert.equal(status, 200, JSON.stringify(p));
+  assert.equal(p.git, true);
+  const files = (await call('GET', `/projects/${p.id}/files`)).body;
+  assert.deepEqual(files.map((f) => f.name), ['README.md']);
+  const file = (await call('GET', `/projects/${p.id}/file?path=README.md`)).body;
+  assert.match(file.text, /fresh-app/);
+  assert.equal((await call('GET', `/projects/${p.id}/file?path=../../etc/passwd`)).status, 400);
+  const hist = (await call('GET', `/projects/${p.id}/history`)).body;
+  assert.equal(hist[0].subject, 'Initial commit');
+  assert.equal((await call('POST', '/projects', { path: dir, create: true })).status, 400, 'refuses a non-empty folder');
+});
+
+test('a question to the lead gets an answer, not a todo', async () => {
+  const before = (await call('GET', '/state')).body.todos.length;
+  const { body: tp } = await call('POST', '/topics', {});
+  await call('POST', '/chief', { text: '你是谁？', topicId: tp.id });
+  const reply = await waitFor(async () => (await call('GET', '/state')).body.chief.find((m) => m.topicId === tp.id && m.role === 'chief'));
+  assert.match(reply.text, /主管/);
+  assert.equal((await call('GET', '/state')).body.todos.length, before);
+});
