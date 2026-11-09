@@ -365,3 +365,20 @@ body.desktop button, body.desktop input, body.desktop select, body.desktop texta
   .explorer { grid-template-columns: 1fr; }
 }
 .setting > span.inline-row { flex-direction: row; align-items: center; }
+
+/* ---------- diff, tips, guide ---------- */
+.drawer-tabs { margin: 10px 16px 0; align-self: flex-start; }
+.diff { display: flex; flex-direction: column; gap: 10px; }
+.diff-file { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.diff-head { display: flex; align-items: center; gap: 8px; width: 100%; background: var(--panel-2); border: 0; padding: 7px 10px; font-size: 13px; text-align: left; }
+.diff-head .add { color: var(--c-green); font-family: var(--mono); font-size: 12px; }
+.diff-head .del { color: var(--danger); font-family: var(--mono); font-size: 12px; }
+.diff-body { margin: 0; font-family: var(--mono); font-size: 12px; line-height: 1.5; overflow-x: auto; }
+.diff-body > div { padding: 0 10px; white-space: pre; }
+.diff-body .ins { background: color-mix(in srgb, var(--c-green) 14%, transparent); }
+.diff-body .rem { background: color-mix(in srgb, var(--danger) 13%, transparent); }
+.diff-body .hunk { color: var(--muted); background: var(--col); }
+.tip { margin: 8px 0 0 26px; color: var(--muted); }
+.tip strong { color: var(--accent); font-weight: 600; }
+.modal.guide { gap: 6px; max-height: 85vh; overflow: auto; }
+.modal.guide p { margin: 2px 0 10px; }

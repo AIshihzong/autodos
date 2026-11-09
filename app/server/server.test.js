@@ -97,6 +97,7 @@ test('git project: todo runs in its own worktree and Done merges it', async () =
   const wt = (await call('GET', `/todos/${t.number}`)).body.worktree;
   fs.writeFileSync(path.join(wt, 'b.txt'), 'b'); // stand-in for the agent's edit
   await waitFor(async () => (await phaseOf(t.number)) === 'review');
+  assert.match((await call('GET', `/todos/${t.number}`)).body.diff, /b\.txt/, 'review carries the full diff');
   const r = await call('POST', `/todos/${t.number}/action`, { action: 'done' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.ok(fs.existsSync(path.join(repo, 'b.txt')), 'change merged into the main checkout');

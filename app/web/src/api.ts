@@ -5,7 +5,7 @@ export interface Message { id: string; role: 'user' | 'agent' | 'system'; text: 
 export interface Todo {
   id: string; number: number; title: string; description: string; labels: string[]; projectId: string | null; agentId: string | null;
   phase: Phase; mode: 'plan' | 'run'; plan: string; planApproved: boolean; messages: Message[]; live: string; runtime?: string;
-  worktree?: string | null; branch?: string; diffStat?: string; error?: string | null; createdAt: string; updatedAt: string; scheduleId?: string | null;
+  worktree?: string | null; branch?: string; diffStat?: string; diff?: string; error?: string | null; createdAt: string; updatedAt: string; scheduleId?: string | null;
 }
 export interface Agent { id: string; name: string; role: string; runtime: string; model: string; color: string }
 export interface Project { id: string; name: string; path: string; git?: boolean }

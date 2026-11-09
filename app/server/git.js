@@ -44,6 +44,17 @@ export async function commitAll(dir, message) {
   return true;
 }
 
+/** Full unified diff of the todo branch against the main checkout's branch, capped in size. */
+export async function diffText(repo, branch, limit = 100_000) {
+  try {
+    const base = await git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const out = await git(repo, ['diff', '--no-color', '--no-ext-diff', `${base}...${branch}`]);
+    return out.length > limit ? out.slice(0, limit) + '\n… (diff truncated)' : out;
+  } catch {
+    return '';
+  }
+}
+
 export async function diffStat(repo, branch) {
   try {
     const base = await git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']);

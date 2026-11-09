@@ -40,6 +40,7 @@ export function App() {
   const [palette, setPalette] = useState(false);
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState('');
+  const [guide, setGuide] = useState(false);
   const t = dicts[lang];
 
   useEffect(() => {
@@ -123,6 +124,9 @@ export function App() {
                     </button>
                   </div>
                   <strong className="desktop-only">{t.board}</strong>
+                  <button className="icon-btn" title={t.guide} onClick={() => setGuide(true)}>
+                    ?
+                  </button>
                   <select className="project-select" value={project} onChange={(e) => setProjectId(e.target.value)}>
                     <option value="">{t.allProjects}</option>
                     {state.projects.map((p) => (
@@ -156,6 +160,27 @@ export function App() {
         </main>
 
         {open && <TodoDrawer state={state as State} id={open} onClose={() => setOpen(null)} onOpen={openTodo} />}
+        {guide && (
+          <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && setGuide(false)}>
+            <div className="modal guide">
+              <h2>{t.guide}</h2>
+              {t.guideBody.split('||').map((sec) => {
+                const [h, b] = sec.split('|');
+                return (
+                  <div key={h}>
+                    <strong>{h}</strong>
+                    <p className="muted">{b}</p>
+                  </div>
+                );
+              })}
+              <div className="modal-actions">
+                <button className="btn primary" onClick={() => setGuide(false)}>
+                  OK
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {palette && <Palette state={state} onClose={() => setPalette(false)} onOpen={openTodo} onGo={setPage} />}
         {creating && (
           <NewTodo

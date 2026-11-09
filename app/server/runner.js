@@ -4,7 +4,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { id, now } from './store.js';
 import { runtimes, resolveRuntime } from './runtimes.js';
-import { ensureWorktree, commitAll, mergeBranch, removeWorktree, diffStat } from './git.js';
+import { ensureWorktree, commitAll, mergeBranch, removeWorktree, diffStat, diffText } from './git.js';
 
 export const PHASES = ['todo', 'queued', 'planning', 'confirm', 'building', 'review', 'done', 'failed', 'closed'];
 export const ACTIVE = new Set(['planning', 'building']);
@@ -195,6 +195,7 @@ export class Runner extends EventEmitter {
           // Commit each finished turn on the todo's branch so Review shows the real change set.
           await commitAll(t.worktree, `#${t.number} ${t.title}`).catch(() => {});
           t.diffStat = await diffStat(project.path, t.branch).catch(() => '');
+          t.diff = await diffText(project.path, t.branch).catch(() => '');
         }
         stopped();
         this.setPhase(t, 'review');
@@ -265,7 +266,9 @@ export class Runner extends EventEmitter {
     } else {
       if (t.plan && t.planApproved) parts.push(`Carry out this approved plan:\n${t.plan}`);
       if (notes) parts.push(`Notes from the person:\n${notes}`);
-      parts.push('Do the work in the current directory. When finished, reply with a short summary of what you changed and how you checked it.');
+      parts.push(
+        'Do the work in the current directory. If the request leaves something open, pick a sensible default instead of stopping to ask. When finished, reply in the language the task is written in with: a short summary of what you changed, how you checked it, and any assumptions you made that the person may want to change.',
+      );
     }
     return parts.filter(Boolean).join('\n\n');
   }

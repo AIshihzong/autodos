@@ -37,6 +37,9 @@ const en = {
   fontSize: 'Text size', mcp: 'Connect over MCP', mcpSub: 'Let Claude Code, Codex or Cursor read and update this board. Run this once:', copy: 'Copy', copied: 'Copied',
   files: 'Files', history: 'History', newEmpty: 'New empty project', importExisting: 'Existing folder', back: 'Back', pickFile: 'Pick a file to view', binaryFile: 'Binary file, not shown', truncatedFile: 'Showing the first 200 KB', newFolderHint: 'Absolute path for the new folder', open: 'Open',
   collapseChat: 'Hide conversation', expandChat: 'Show conversation',
+  conversation: 'Conversation', tipLabel: 'Tip:', guide: 'How the board works',
+  tips: 'Reply at Review to ask for changes; the agent revises and comes back.|Say “every day …” to the lead to set up a schedule.|Drag a card to Done to accept it and merge its branch.|Press ⌘K to jump to any todo.|Plan first stops at Confirm before any file changes.|Each todo works on its own branch, so parallel work never collides.|Say “ship it” to accept everything waiting in Review.',
+  guideBody: 'Create|Ask the lead in plain words, or press N / “New todo” to file one yourself.||Columns|Backlog: filed, not started. In progress: queued, planning or building. Needs you: a plan to confirm, a change to review, or a failure. Done: finished in the last 7 days.||Move cards|Drag to In progress to start, back to Backlog to stop, to Done to accept and merge. A running todo must be stopped first.||Gates|Plan first stops at Confirm before files change. Every build stops at Review. Reply at either gate to get a revision.||Changes|Open a todo in Review and switch to Changes to read the full diff before you accept it.',
 };
 export type Dict = typeof en;
 
@@ -77,6 +80,9 @@ const zh: Dict = {
   fontSize: '字号', mcp: 'MCP 接入', mcpSub: '让 Claude Code、Codex 或 Cursor 读写这个看板。运行一次即可：', copy: '复制', copied: '已复制',
   files: '文件', history: '历史', newEmpty: '新建空项目', importExisting: '已有文件夹', back: '返回', pickFile: '选择一个文件查看', binaryFile: '二进制文件，不显示', truncatedFile: '只显示前 200 KB', newFolderHint: '新文件夹的绝对路径', open: '打开',
   collapseChat: '收起对话', expandChat: '展开对话',
+  conversation: '对话', tipLabel: '小技巧：', guide: '看板使用指南',
+  tips: '在“待审核”时回复修改意见，智能体会改完再交回来。|对主管说“每天……”就能设定时任务。|把卡片拖到“已完成”即接受并合并它的分支。|按 ⌘K 可以快速跳到任意任务。|“先出计划”会在改文件之前停在“待确认”。|每个任务在自己的分支上做，并行也不会互相干扰。|说“合并吧”可一次接受所有待审核的任务。',
+  guideBody: '创建|用大白话告诉主管，或按 N /“新建任务”自己建一个。||四列|待开始：已建好还没开始。进行中：排队、规划或执行。等你处理：要确认的计划、要审核的改动或失败的任务。已完成：最近 7 天完成的。||移动卡片|拖到“进行中”开始，拖回“待开始”停止，拖到“已完成”接受并合并。运行中的任务要先停止。||两道关卡|“先出计划”会在改文件前停在“待确认”；每次执行完都停在“待审核”。在关卡处回复就会触发修改。||改动|打开待审核的任务，切到“改动”查看完整 diff，再决定是否接受。',
 };
 
 export const dicts = { en, zh };

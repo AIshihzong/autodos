@@ -5,6 +5,58 @@ import { RichText } from './Chat';
 import { useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
 
+/** Unified diff, one collapsible block per file. */
+function DiffView({ diff }: { diff: string }) {
+  const files = diff.split(/^(?=diff --git )/m).filter((f) => f.startsWith('diff --git'));
+  const [closed, setClosed] = useState<Record<number, boolean>>({});
+  return (
+    <div className="diff">
+      {files.map((f, i) => {
+        const lines = f.split('\n');
+        const name = lines[0].replace(/^diff --git a\/(.*) b\/.*/, '$1');
+        const add = lines.filter((l) => l.startsWith('+') && !l.startsWith('+++')).length;
+        const del = lines.filter((l) => l.startsWith('-') && !l.startsWith('---')).length;
+        const body = lines.slice(lines.findIndex((l) => l.startsWith('@@')));
+        return (
+          <div key={i} className="diff-file">
+            <button className="diff-head" onClick={() => setClosed((c) => ({ ...c, [i]: !c[i] }))}>
+              <span className="muted">{closed[i] ? '▸' : '▾'}</span>
+              <span className="mono grow ellipsis">{name}</span>
+              <span className="add">+{add}</span>
+              <span className="del">−{del}</span>
+            </button>
+            {!closed[i] && (
+              <pre className="diff-body">
+                {body.map((l, j) => (
+                  <div key={j} className={l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'ins' : l.startsWith('-') ? 'rem' : ''}>
+                    {l || ' '}
+                  </div>
+                ))}
+              </pre>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A rotating tip while an agent works. */
+function Tip() {
+  const t = useT();
+  const tips = t.tips.split('|');
+  const [i, setI] = useState(() => Math.floor(Math.random() * tips.length));
+  useEffect(() => {
+    const h = setInterval(() => setI((x) => (x + 1) % tips.length), 7000);
+    return () => clearInterval(h);
+  }, [tips.length]);
+  return (
+    <div className="tip small">
+      <strong>{t.tipLabel}</strong> {tips[i]}
+    </div>
+  );
+}
+
 export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: string; onClose: () => void; onOpen: (id: string) => void }) {
   const t = useT();
   const lang = useLang();
@@ -13,6 +65,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
   const [reply, setReply] = useState('');
   const [error, setError] = useState('');
   const [title, setTitle] = useState(todo?.title || '');
+  const [tab, setTab] = useState<'thread' | 'changes'>('thread');
   const list = useRef<HTMLDivElement>(null);
 
   useEffect(() => setTitle(todo?.title || ''), [todo?.id, todo?.title]);
@@ -147,7 +200,21 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
           )}
         </div>
         {error && <div className="error-line pad-x">{error}</div>}
-
+        {todo.diff && (
+          <div className="seg drawer-tabs">
+            <button className={tab === 'thread' ? 'on' : ''} onClick={() => setTab('thread')}>
+              {t.conversation}
+            </button>
+            <button className={tab === 'changes' ? 'on' : ''} onClick={() => setTab('changes')}>
+              {t.changes} · {(todo.diff.match(/^diff --git /gm) || []).length}
+            </button>
+          </div>
+        )}
+        {tab === 'changes' && todo.diff ? (
+          <div className="thread">
+            <DiffView diff={todo.diff} />
+          </div>
+        ) : (
         <div className="thread" ref={list}>
           {todo.description && <div className="desc">{todo.description}</div>}
           {todo.messages.length === 0 && !running && <p className="hint">{t.noMessages}</p>}
@@ -178,6 +245,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
                 <span className="muted small">{t.liveOutput}</span>
               </div>
               {live && <pre className="live-out">{live.slice(-4000)}</pre>}
+              <Tip />
             </div>
           )}
           {todo.diffStat && todo.phase === 'review' && (
@@ -189,6 +257,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
             </div>
           )}
         </div>
+        )}
 
         <form
           className="composer drawer-composer"
