@@ -75,6 +75,12 @@ The worker connects out to the hub (no open port), long-polls for work, and for 
 
 Usage → Weekly retro shows the last 7 days: done and created todos, rework rate, checks green on the first try, review findings, merge conflicts, median time to done, the most reworked todos and recurring problems. *Ask the lead to write it up* (or say "retro" / "周回顾") posts a summary with suggestions in the conversation.
 
+## Pull requests, previews, sub-tasks
+
+- **Pull requests** (Projects → *project* → Settings → When done: *Open a pull request*): Done pushes the todo branch and opens a PR with your logged-in `gh`. Every minute Crewboard reads the PR: failing CI checks, reviews and comments go back to the same todo as outside events (data, never instructions), the agent fixes them, and the branch is pushed again. Merged on GitHub → Done; closed → Closed.
+- **Preview** (same Settings, *Preview*, e.g. `npm run dev -- --port {port}`; *Detect* suggests one): the todo's drawer gets a Preview button that starts the dev server in the todo's own worktree on a free port and opens it. At most three run at once; they stop when the todo lands or closes.
+- **Sub-tasks**: an agent that calls the MCP tool `create_todo` while working on a todo creates a sub-task under it (Crewboard passes the todo number to the agent's MCP server). Sub-tasks are limited in depth and number (Settings) and spend from the parent's budget, so delegation can't fan out without bound.
+
 ## Projects and git
 
 Add a folder under **Projects**. If it is a git repository, each todo gets branch `crewboard/todo-N` in its own worktree, each finished turn is committed there, Review shows the diff stat, and **Done** merges it into the branch your main checkout is on (or **Done without merging** leaves it on the branch). Plain folders are edited in place.

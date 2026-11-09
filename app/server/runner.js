@@ -7,7 +7,7 @@ import { runtimes, resolveRuntime, detectRuntimes } from './runtimes.js';
 import { runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock, changedFiles, autoFixable } from './quality.js';
 import { ensureWorktree, commitAll, mergeBranch, removeWorktree, diffStat, diffText, git } from './git.js';
 
-export const PHASES = ['todo', 'queued', 'planning', 'confirm', 'building', 'asking', 'review', 'merging', 'done', 'failed', 'closed'];
+export const PHASES = ['todo', 'queued', 'planning', 'confirm', 'building', 'asking', 'review', 'merging', 'shipping', 'done', 'failed', 'closed'];
 
 /** An agent that needs the person's decision ends its reply with an ```ask block. */
 export function parseAsk(text) {
@@ -112,7 +112,7 @@ export class Runner extends EventEmitter {
   eventNote(t, text) {
     this.addMessage(t, 'event', text, { pending: true });
     // At a question the agent waits for the person; an event must not answer for them.
-    if (!this.busy(t) && ['review', 'failed'].includes(t.phase)) {
+    if (!this.busy(t) && ['review', 'failed', 'shipping'].includes(t.phase)) {
       t.revision = 'build';
       this.setPhase(t, 'queued');
       this.pump();
@@ -143,11 +143,23 @@ export class Runner extends EventEmitter {
 
   async complete(t, { merge = true } = {}) {
     if (this.busy(t)) throw new Error("A todo that is queued or running can't be marked done; stop it first");
+    if (t.phase === 'shipping') throw new Error(`Its pull request is open: merge or close it on GitHub (${t.pr?.url || ''}).`);
     const project = this.store.project(t.projectId);
     // Only a todo whose latest turn finished and is waiting at Review has a change set worth merging.
     const willMerge = merge && t.worktree && project;
     // Merging is only safe once the latest turn finished and its result waits at Review.
     if (willMerge && t.phase !== 'review') throw new Error('Only a todo at Review can be merged. Run it to Review first, or choose Done without merging.');
+    if (willMerge && project.delivery === 'pr' && this.delivery) {
+      // Pull-request delivery: GitHub (CI, reviewers, branch rules) decides when it lands.
+      try {
+        await this.delivery.ship(t);
+      } catch (e) {
+        this.addMessage(t, 'system', `Could not open the pull request: ${e.message}`, { error: true });
+        this.store.changed();
+        throw new Error('Could not open the pull request: ' + e.message);
+      }
+      return;
+    }
     if (willMerge) {
       // Merges go through a per-project queue, one at a time, each re-checked on top of the latest base.
       t.mergeQueuedAt = now();
@@ -320,7 +332,14 @@ export class Runner extends EventEmitter {
           t.diff = await diffText(project.path, t.branch).catch(() => '');
         }
         stopped();
-        this.setPhase(t, 'review');
+        if (t.pr && t.prFeedback && this.delivery && t.pr.state !== 'MERGED') {
+          // This turn answered PR feedback: push it straight back to the open pull request.
+          t.prFeedback = false;
+          await this.delivery.ship(t).catch((e) => {
+            this.addMessage(t, 'system', `Could not push to the pull request: ${e.message}`, { error: true });
+            this.setPhase(t, 'review');
+          });
+        } else this.setPhase(t, 'review');
       }
     } catch (e) {
       t.live = '';
@@ -368,6 +387,8 @@ export class Runner extends EventEmitter {
       title: t.title,
       sessionId: runtimeId === 'claude' && !fresh && !t.sessionMachine ? t.sessionId : null,
       model: kind === 'review' ? '' : agent?.model,
+      // Lets the Crewboard MCP server inside the agent know which todo it works for (delegation limits).
+      env: this.hubUrl && kind !== 'review' ? { CREWBOARD_TODO: String(t.number), CREWBOARD_URL: this.hubUrl } : undefined,
       signal: ctrl.signal,
       settings: d.settings,
       onText: (chunk) => {
@@ -434,10 +455,12 @@ export class Runner extends EventEmitter {
     return res;
   }
 
-  /** Spend on this todo since the person last started it. */
+  /** Spend since the person last started it, for the whole tree of todos the agents delegated from it. */
   spent(t) {
-    const from = Date.parse(t.budgetFrom || t.createdAt);
-    const runs = this.store.data.runs.filter((r) => r.todoId === t.id && Date.parse(r.startedAt) >= from);
+    const root = (t.budgetRoot && this.store.todo(t.budgetRoot)) || t;
+    const from = Date.parse(root.budgetFrom || root.createdAt);
+    const tree = new Set(this.store.data.todos.filter((x) => x.id === root.id || x.budgetRoot === root.id).map((x) => x.id));
+    const runs = this.store.data.runs.filter((r) => tree.has(r.todoId) && Date.parse(r.startedAt) >= from);
     return { usd: runs.reduce((s, r) => s + (r.costUsd || 0), 0), ms: runs.reduce((s, r) => s + r.durationMs, 0), unpriced: runs.filter((r) => r.costKnown === false).length };
   }
 

@@ -1,12 +1,13 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
-export type Phase = 'todo' | 'queued' | 'planning' | 'confirm' | 'building' | 'asking' | 'review' | 'merging' | 'done' | 'failed' | 'closed';
+export type Phase = 'todo' | 'queued' | 'planning' | 'confirm' | 'building' | 'asking' | 'review' | 'merging' | 'shipping' | 'done' | 'failed' | 'closed';
 export interface Message { hidden?: boolean; id: string; role: 'user' | 'agent' | 'system' | 'event'; text: string; at: string; agentId?: string; kind?: string; error?: boolean; durationMs?: number; pending?: boolean }
 export interface Todo {
   id: string; number: number; title: string; description: string; labels: string[]; projectId: string | null; agentId: string | null;
   phase: Phase; mode: 'plan' | 'run'; plan: string; planApproved: boolean; messages: Message[]; live: string; runtime?: string;
   worktree?: string | null; branch?: string; diffStat?: string; diff?: string; stage?: 'verifying' | 'fixing' | 'reviewing' | null;
-  question?: { text: string; options: string[]; at: string } | null; ruleId?: string | null;
+  question?: { text: string; options: string[]; at: string } | null; ruleId?: string | null; parentId?: string | null; depth?: number;
+  pr?: { number: number; url: string; base: string; state?: string } | null; event?: { source: string; type: string; url: string; text: string } | null;
   checks?: { results: CheckResult[]; passed: boolean; fixes: number; at: string } | null; review?: { reviewer: string; summary: string; findings: Finding[]; at: string } | null; error?: string | null; createdAt: string; updatedAt: string; scheduleId?: string | null;
 }
 export interface CheckResult { command: string; ok: boolean; code: number; durationMs: number; output: string }
@@ -23,7 +24,7 @@ export interface Channel { id: string; name: string; kind: string; url: string; 
 export interface Agent { id: string; name: string; role: string; runtime: string; model: string; color: string; machine?: string }
 export interface Worker { id: string; name: string; capacity: number; online: boolean; running: number; queued: number; lastSeen?: string; host?: string; runtimes?: string[] }
 export interface Retro { days: number; created: number; done: number; open: number; runs: number; failedRuns: number; agentMs: number; usd: number; unpricedRuns: number; tokens: number; reworkRate: number; checksFirstPass: number | null; findings: { high: number; medium: number; low: number }; conflicts: number; medianLeadMs: number | null; reworked: { number: number; title: string; rounds: number }[]; failures: { text: string; count: number }[] }
-export interface Project { id: string; name: string; path: string; git?: boolean; checks?: string[]; memory?: { decisions: MemoryItem[]; declined: MemoryItem[] } }
+export interface Project { id: string; name: string; path: string; git?: boolean; checks?: string[]; preview?: string; delivery?: 'merge' | 'pr'; memory?: { decisions: MemoryItem[]; declined: MemoryItem[] } }
 export interface Schedule { id: string; title: string; description: string; projectId?: string | null; agentId?: string | null; everyMinutes: number; enabled: boolean; mode: 'plan' | 'run'; nextAt?: string; lastAt?: string }
 export interface ChiefMessage { id: string; role: 'user' | 'chief'; text: string; at: string; todoIds?: string[]; error?: boolean; topicId?: string }
 export interface Topic { id: string; title: string; archived: boolean; createdAt: string; updatedAt: string }
@@ -31,10 +32,10 @@ export interface FileEntry { name: string; dir: boolean; path: string }
 export interface Commit { hash: string; author: string; date: string; subject: string }
 export interface Run { id: string; todoId: string; number: number; agentId?: string; runtime: string; kind: string; ok: boolean; startedAt: string; durationMs: number; inputTokens: number; outputTokens: number; costUsd: number }
 export interface Runtime { id: string; name: string; available: boolean; version: string }
-export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean; verify: boolean; verifyAttempts: number; reviewer: string; reviewAutoFix: boolean; budgetMinutes: number; budgetUsd: number; publicUrl?: string }
+export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean; verify: boolean; verifyAttempts: number; reviewer: string; reviewAutoFix: boolean; budgetMinutes: number; budgetUsd: number; publicUrl?: string; delegateDepth: number; delegateChildren: number }
 export interface State {
   settings: Settings; projects: Project[]; agents: Agent[]; todos: Todo[]; chief: ChiefMessage[]; chiefBusy: boolean; topics: Topic[]; mcpPath: string;
-  workers: Worker[]; rules: Rule[]; sources: Source[]; events: EventRec[]; channels: Channel[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;
+  workers: Worker[]; previews: { todoId: string; url: string; ready: boolean }[]; rules: Rule[]; sources: Source[]; events: EventRec[]; channels: Channel[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;
 }
 
 // The desktop app passes its server address in the URL hash; the web build talks to its own origin.
@@ -142,6 +143,9 @@ export const actions = {
   deleteTopic: (id: string) => api('DELETE', `/topics/${id}`),
   projectFiles: (id: string, dir = '') => api<FileEntry[]>('GET', `/projects/${id}/files?dir=${encodeURIComponent(dir)}`),
   projectFile: (id: string, path: string) => api<{ path: string; size: number; binary: boolean; truncated: boolean; text: string }>('GET', `/projects/${id}/file?path=${encodeURIComponent(path)}`),
+  detectPreview: (id: string) => api<{ command: string }>('GET', `/projects/${id}/detect-preview`),
+  startPreview: (id: string) => api<{ url: string }>('POST', `/todos/${id}/preview`, {}),
+  stopPreview: (id: string) => api('DELETE', `/todos/${id}/preview`),
   detectChecks: (id: string) => api<string[]>('GET', `/projects/${id}/detect-checks`),
   remember: (project: Project, kind: 'decisions' | 'declined', text: string, todo?: number) => api('POST', `/projects/${project.id}/memory`, { kind, text, todo }),
   forget: (project: Project, kind: 'decisions' | 'declined', text: string) => api('DELETE', `/projects/${project.id}/memory`, { kind, text }),
@@ -174,7 +178,7 @@ export const actions = {
 
 export const COLUMNS: { key: string; phases: Phase[]; drop: Phase; dot: string }[] = [
   { key: 'backlog', phases: ['todo'], drop: 'todo', dot: 'var(--faint)' },
-  { key: 'progress', phases: ['queued', 'planning', 'building', 'merging'], drop: 'queued', dot: 'var(--run)' },
+  { key: 'progress', phases: ['queued', 'planning', 'building', 'merging', 'shipping'], drop: 'queued', dot: 'var(--run)' },
   { key: 'needs', phases: ['confirm', 'asking', 'review', 'failed'], drop: 'review', dot: 'var(--warn)' },
   { key: 'done', phases: ['done', 'closed'], drop: 'done', dot: 'var(--ok)' },
 ];

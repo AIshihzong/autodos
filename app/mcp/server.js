@@ -46,7 +46,8 @@ const tools = [
       properties: { title: { type: 'string' }, description: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } }, start: { type: 'boolean' }, mode: { type: 'string', enum: ['run', 'plan'] } },
       required: ['title'],
     },
-    run: async (args) => brief(await api('POST', '/todos', args)),
+    // Inside a Crewboard run the parent todo is known, so delegation limits and the shared budget apply.
+    run: async (args) => brief(await api('POST', '/todos', { ...args, parent: process.env.CREWBOARD_TODO ? Number(process.env.CREWBOARD_TODO) : undefined, start: process.env.CREWBOARD_TODO ? true : args.start })),
   },
   {
     name: 'comment_todo',
@@ -64,7 +65,12 @@ const tools = [
     name: 'ask_lead',
     description: 'Send a request to the Lead, which splits it into todos and assigns agents.',
     inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
-    run: async ({ text }) => (await api('POST', '/chief', { text }), { ok: true, note: 'The lead is filing todos; call list_todos to see them.' }),
+    run: async ({ text }) => {
+      // An agent at work splits work with create_todo (bounded); asking the lead would bypass the limits.
+      if (process.env.CREWBOARD_TODO) throw new Error('Inside a todo, use create_todo for sub-tasks.');
+      await api('POST', '/chief', { text });
+      return { ok: true, note: 'The lead is filing todos; call list_todos to see them.' };
+    },
   },
 ];
 

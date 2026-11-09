@@ -14,6 +14,8 @@ import { Rules, hashKey, newKey, fromGitHub, verifyGitHub, nextRun } from './rul
 import { attachChannels, send, checkUrl, CHANNEL_KINDS } from './channels.js';
 import { Workers } from './workers.js';
 import { retroStats } from './retro.js';
+import { Previews, detectPreview } from './preview.js';
+import { Delivery } from './github.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(here, '..', 'dist');
@@ -48,6 +50,11 @@ export function createApp({ dataDir } = {}) {
 
   const rules = new Rules(store, runner, newTodo);
   const workers = new Workers(store);
+  const previews = new Previews();
+  const delivery = new Delivery(store, runner);
+  runner.delivery = delivery;
+  // A preview shows the code under review; once it lands, closes or changes hands, it goes away.
+  runner.on('phase', (t) => ['done', 'closed', 'merging', 'shipping'].includes(t.phase) && previews.stop(t.id));
   runner.workers = workers;
   attachChannels(store, runner);
 
@@ -63,6 +70,7 @@ export function createApp({ dataDir } = {}) {
       mcpPath: path.join(here, '..', 'mcp', 'server.js'),
       chiefBusy: chief.busy,
       workers: workers.list(),
+      previews: previews.list(),
       rules: d.rules,
       sources: d.sources.map(({ keyHash, secret, seen, ...s }) => ({ ...s, hasKey: !!(keyHash || secret) })),
       events: d.events.slice(-100),
@@ -176,6 +184,7 @@ export function createApp({ dataDir } = {}) {
         return p;
       };
       if (sub === 'detect-checks') return detectChecks(root);
+      if (sub === 'detect-preview') return { command: detectPreview(root) };
       if (sub === 'files') {
         const dir = inside(url.searchParams.get('dir') || '');
         return fs
@@ -206,6 +215,18 @@ export function createApp({ dataDir } = {}) {
       if (method === 'GET' && !rid) return store.data.todos;
       if (method === 'POST' && !rid) {
         if (!body.title?.trim()) throw new HttpError(400, 'A todo needs a title');
+        // An agent delegating a sub-task: bounded in depth and fan-out, and it shares the parent's budget.
+        let parent = null;
+        if (body.parent) {
+          parent = store.todo(String(body.parent));
+          if (!parent) throw new HttpError(400, 'Parent todo not found');
+          const s = store.data.settings;
+          const depth = (parent.depth || 0) + 1;
+          if (depth > (Number(s.delegateDepth) || 0)) throw new HttpError(400, `Delegation limit: sub-tasks may go ${s.delegateDepth} level(s) deep. Do this part yourself.`);
+          const siblings = store.data.todos.filter((x) => x.parentId === parent.id).length;
+          if (siblings >= (Number(s.delegateChildren) || 0)) throw new HttpError(400, `Delegation limit: #${parent.number} already has ${siblings} sub-tasks. Do this part yourself.`);
+          if (body.projectId === undefined) body.projectId = parent.projectId;
+        }
         const text = `${body.title} ${body.description || ''}`;
         const t = newTodo(store, {
           ...body,
@@ -213,22 +234,42 @@ export function createApp({ dataDir } = {}) {
           agentId: body.agentId || pickAgent(store.data.agents, text)?.id,
           projectId: body.projectId === undefined ? store.data.projects[0]?.id : body.projectId,
         });
+        if (parent) {
+          t.parentId = parent.id;
+          t.depth = (parent.depth || 0) + 1;
+          t.budgetRoot = parent.budgetRoot || parent.id;
+          t.labels = [...new Set([...(t.labels || []), 'delegated'])];
+        }
         if (body.start) runner.start(t, body.mode);
         return t;
       }
       const t = getTodo(rid);
-      if (method === 'GET') return t;
-      if (method === 'PATCH') {
+      if (method === 'GET' && !sub) return t;
+      if (method === 'PATCH' && !sub) {
         for (const k of ['title', 'description', 'labels', 'agentId', 'projectId', 'mode']) if (k in body) t[k] = body[k];
         t.updatedAt = now();
         store.changed();
         return t;
       }
-      if (method === 'DELETE') {
+      if (method === 'DELETE' && !sub) {
         runner.stop(t);
         store.data.todos = store.data.todos.filter((x) => x !== t);
         store.changed();
         return { ok: true };
+      }
+      if (sub === 'preview') {
+        if (method === 'POST') {
+          const out = await previews.start(t, store.project(t.projectId)).catch((e) => {
+            throw new HttpError(400, e.message);
+          });
+          store.changed();
+          return out;
+        }
+        if (method === 'DELETE') {
+          previews.stop(t.id);
+          store.changed();
+          return { ok: true };
+        }
       }
       if (method === 'POST' && sub === 'messages') {
         if (!body.text?.trim()) throw new HttpError(400, 'Empty message');
@@ -510,7 +551,8 @@ export function createApp({ dataDir } = {}) {
           // This API can start coding agents, so refuse cross-site requests from other web pages.
           const origin = req.headers.origin;
           if (origin && new URL(origin).host !== req.headers.host) throw new HttpError(403, 'Cross-origin request refused');
-          if (!String(req.headers['content-type'] || '').startsWith('application/json')) throw new HttpError(415, 'Use application/json');
+          // DELETE carries no body (and is never a "simple" cross-site request); everything else must be JSON.
+          if (req.method !== 'DELETE' && !String(req.headers['content-type'] || '').startsWith('application/json')) throw new HttpError(415, 'Use application/json');
           const raw = await new Promise((ok) => {
             let s = '';
             req.on('data', (c) => (s += c));
@@ -539,18 +581,24 @@ export function createApp({ dataDir } = {}) {
   }
 
   const server = http.createServer(handler);
+  process.once('exit', () => previews.stopAll());
   server.on('close', () => {
+    previews.stopAll();
+    delivery.close();
     rules.close();
     store.flush();
   });
-  return { server, store, runner, chief };
+  return { server, store, runner, chief, delivery, previews };
 }
 
 export function startServer({ port = Number(process.env.PORT) || 4747, host = '127.0.0.1', dataDir } = {}) {
   const app = createApp({ dataDir });
   return new Promise((resolve, reject) => {
     app.server.once('error', reject);
-    app.server.listen(port, host, () => resolve({ ...app, port: app.server.address().port }));
+    app.server.listen(port, host, () => {
+      app.runner.hubUrl = `http://127.0.0.1:${app.server.address().port}`;
+      resolve({ ...app, port: app.server.address().port });
+    });
   });
 }
 

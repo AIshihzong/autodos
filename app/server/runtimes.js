@@ -62,10 +62,10 @@ export function resolveRuntime(name) {
   return list.find((x) => x.available).id;
 }
 
-function spawnLines(bin, args, { cwd, signal, onLine, onStderr }) {
+function spawnLines(bin, args, { cwd, signal, onLine, onStderr, env }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('Stopped'));
-    const child = spawn(bin, args, { cwd, env: childEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, { cwd, env: { ...childEnv(), ...(env || {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
     let buf = '';
     let err = '';
     const abort = () => child.kill('SIGTERM');
@@ -95,7 +95,7 @@ function spawnLines(bin, args, { cwd, signal, onLine, onStderr }) {
 }
 
 const claude = {
-  async run({ prompt, cwd, kind, sessionId, model, signal, onText, settings }) {
+  async run({ prompt, cwd, kind, sessionId, model, signal, onText, settings, env }) {
     const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
     const permission = ['plan', 'chief', 'review'].includes(kind) ? 'plan' : settings.claudePermissionMode || 'acceptEdits';
     args.push('--permission-mode', permission);
@@ -106,6 +106,7 @@ const claude = {
     let sid = sessionId;
     await spawnLines(detectRuntimes().find((r) => r.id === 'claude').path, args, {
       cwd,
+      env,
       signal,
       onLine(line) {
         let ev;
@@ -148,7 +149,7 @@ function toolHint(input = {}) {
 }
 
 const codex = {
-  async run({ prompt, cwd, kind, model, signal, onText }) {
+  async run({ prompt, cwd, kind, model, signal, onText, env }) {
     // A private temp folder per run, so parallel runs never share an output file.
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crewboard-codex-'));
     const out = path.join(tmp, 'last-message.txt');
@@ -162,6 +163,7 @@ const codex = {
     try {
       await spawnLines(detectRuntimes().find((r) => r.id === 'codex').path, args, {
         cwd,
+        env,
         signal,
         onLine: (line) => onText?.(line + '\n'),
       });

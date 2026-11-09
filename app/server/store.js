@@ -27,6 +27,8 @@ export function defaultData() {
       reviewer: 'auto',
       reviewAutoFix: true,
       mergeAutoResolve: true,
+      delegateDepth: 2,
+      delegateChildren: 5,
       budgetMinutes: 30,
       budgetUsd: 3,
     },

@@ -113,6 +113,46 @@ function Quality({ todo }: { todo: Todo }) {
   );
 }
 
+function PreviewButton({ todo, live, onError }: { todo: Todo; live?: { url: string }; onError: (e: string) => void }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  if (live)
+    return (
+      <span className="inline-row" style={{ gap: 2 }}>
+        <a className="btn" href={live.url} target="_blank" rel="noreferrer">
+          <Icon name="globe" size={13} /> {t.openPreview}
+        </a>
+        <button className="icon-btn" title={t.stopPreview} onClick={() => actions.stopPreview(todo.id)}>
+          <Icon name="x" size={13} />
+        </button>
+      </span>
+    );
+  return (
+    <button
+      className="btn"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        onError('');
+        // Open the tab now (still inside the click) and point it at the server once it answers.
+        const tab = window.open('about:blank', '_blank');
+        try {
+          const { url } = await actions.startPreview(todo.id);
+          if (tab) tab.location.href = url;
+          else window.open(url, '_blank');
+        } catch (e: any) {
+          tab?.close();
+          onError(e.message);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      {busy ? <span className="spinner" /> : <Icon name="globe" size={13} />} {t.openPreview}
+    </button>
+  );
+}
+
 function QuestionCard({ todo }: { todo: Todo }) {
   const t = useT();
   const [other, setOther] = useState('');
@@ -173,6 +213,8 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
   if (!todo) return null;
   const agent = state.agents.find((a) => a.id === todo.agentId);
   const project = state.projects.find((p) => p.id === todo.projectId);
+  const parent = todo.parentId ? state.todos.find((x) => x.id === todo.parentId) : null;
+  const children = state.todos.filter((x) => x.parentId === todo.id);
   const running = todo.phase === 'planning' || todo.phase === 'building';
 
   const run = async (fn: () => Promise<unknown>) => {
@@ -256,7 +298,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
           {todo.phase === 'review' && (
             <>
               <button className="btn primary" onClick={() => act('done')}>
-                <Icon name="check" size={14} /> {t.markDone}
+                <Icon name="check" size={14} /> {project?.delivery === 'pr' && todo.worktree ? t.deliverPr : t.markDone}
               </button>
               {todo.worktree && (
                 <button className="btn" onClick={() => act('done', { merge: false })}>
@@ -264,6 +306,14 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
                 </button>
               )}
             </>
+          )}
+          {project?.preview && !running && !['done', 'closed', 'merging'].includes(todo.phase) && (
+            <PreviewButton todo={todo} live={state.previews.find((p) => p.todoId === todo.id)} onError={setError} />
+          )}
+          {todo.pr && (
+            <a className="btn ghost" href={todo.pr.url} target="_blank" rel="noreferrer">
+              <Icon name="branch" size={13} /> PR #{todo.pr.number}
+            </a>
           )}
           {(running || todo.phase === 'queued') && (
             <button className="btn" onClick={() => act('stop')}>
@@ -309,7 +359,22 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
           </div>
         ) : (
         <div className="thread" ref={list}>
+          {parent && (
+            <div className="small muted">
+              {t.parentOf} <RichText text={`#${parent.number}`} state={state} onOpen={onOpen} /> {parent.title}
+            </div>
+          )}
           {todo.description && <div className="desc">{todo.description}</div>}
+          {children.length > 0 && (
+            <div className="small">
+              <span className="muted">{t.subtasks}</span>{' '}
+              {children.map((c) => (
+                <span key={c.id} className="inline-row" style={{ marginRight: 12 }}>
+                  <RichText text={`#${c.number}`} state={state} onOpen={onOpen} /> <PhaseBadge phase={c.phase} />
+                </span>
+              ))}
+            </div>
+          )}
           {(todo as any).event && (
             <div className="msg event">
               {(todo as any).event.url ? <a href={(todo as any).event.url} target="_blank" rel="noreferrer">{(todo as any).event.type}</a> : (todo as any).event.type}

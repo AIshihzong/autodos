@@ -152,7 +152,7 @@ function ProjectDetail({ project, state, onBack }: { project: Project; state: St
           {t.history}
         </button>
         <button className={tab === 'checks' ? 'on' : ''} onClick={() => setTab('checks')}>
-          {t.checks} {project.checks?.length ? `· ${project.checks.length}` : ''}
+          {t.projectSettings}
         </button>
         <button className={tab === 'memory' ? 'on' : ''} onClick={() => setTab('memory')}>
           {t.memory} {(project.memory?.decisions.length || 0) + (project.memory?.declined.length || 0) || ''}
@@ -229,22 +229,46 @@ const RichTextLite = ({ text }: { text: string }) => <span>{text}</span>;
 
 function ChecksEditor({ project }: { project: Project }) {
   const t = useT();
-  const [text, setText] = useState((project.checks || []).join('\n'));
+  const initial = { checks: (project.checks || []).join('\n'), preview: project.preview || '', delivery: project.delivery || 'merge' };
+  const [v, setV] = useState(initial);
   const { error, guard } = useError();
-  const saved = (project.checks || []).join('\n');
+  const dirty = JSON.stringify(v) !== JSON.stringify(initial);
   return (
-    <div className="row-card">
-      <textarea className="checks-edit" rows={5} value={text} placeholder={'npm run lint\nnpm test'} onChange={(e) => setText(e.target.value)} />
+    <div className="settings">
+      <label className="col-label">
+        {t.checks}
+        <textarea className="checks-edit" rows={4} value={v.checks} placeholder={'npm run lint\nnpm test'} onChange={(e) => setV({ ...v, checks: e.target.value })} />
+      </label>
+      <label className="col-label">
+        {t.previewCmd}
+        <input className="mono" value={v.preview} placeholder="npm run dev -- --port {port}" onChange={(e) => setV({ ...v, preview: e.target.value })} />
+      </label>
+      <div className="setting">
+        <span>{t.delivery}</span>
+        <div className="seg">
+          {(['merge', 'pr'] as const).map((k) => (
+            <button key={k} className={v.delivery === k ? 'on' : ''} onClick={() => setV({ ...v, delivery: k })}>
+              {k === 'merge' ? t.deliverMerge : t.deliverPr}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="row-foot">
         {error && <span className="error-line">{error}</span>}
         <span className="grow" />
-        <button className="btn" onClick={guard(async () => setText((await actions.detectChecks(project.id)).join('\n')))}>
+        <button
+          className="btn"
+          onClick={guard(async () => {
+            const [checks, preview] = await Promise.all([actions.detectChecks(project.id), actions.detectPreview(project.id)]);
+            setV({ ...v, checks: v.checks || checks.join('\n'), preview: v.preview || preview.command });
+          })}
+        >
           {t.detect}
         </button>
         <button
           className="btn primary"
-          disabled={text.trim() === saved.trim()}
-          onClick={guard(() => actions.save('projects', { id: project.id, checks: text.split('\n').map((x) => x.trim()).filter(Boolean) }))}
+          disabled={!dirty}
+          onClick={guard(() => actions.save('projects', { id: project.id, checks: v.checks.split('\n').map((x) => x.trim()).filter(Boolean), preview: v.preview.trim(), delivery: v.delivery }))}
         >
           {t.save}
         </button>
@@ -1023,6 +1047,14 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
         <label className="setting check">
           <input type="checkbox" checked={s.reviewAutoFix !== false} onChange={(e) => set({ reviewAutoFix: e.target.checked })} />
           <span>{t.reviewAutoFix}</span>
+        </label>
+        <label className="setting">
+          <span>{t.delegateDepth}</span>
+          <input type="number" min={0} max={5} value={s.delegateDepth ?? 2} onChange={(e) => set({ delegateDepth: Math.max(0, Math.min(5, Number(e.target.value))) })} />
+        </label>
+        <label className="setting">
+          <span>{t.delegateChildren}</span>
+          <input type="number" min={0} max={20} value={s.delegateChildren ?? 5} onChange={(e) => set({ delegateChildren: Math.max(0, Math.min(20, Number(e.target.value))) })} />
         </label>
         <div className="setting">
           <span>

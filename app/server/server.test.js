@@ -421,3 +421,97 @@ test('retro: numbers for the week, and the lead writes them up', async () => {
   const m = await waitFor(async () => (await call('GET', '/state')).body.chief.find((x) => x.topicId === tp.id && x.role === 'chief'));
   assert.match(m.text, /近 7 天回顾/);
 });
+
+test('delegation: sub-tasks are bounded in depth and count, and share the parent budget', async () => {
+  await call('PATCH', '/settings', { delegateDepth: 2, delegateChildren: 2 });
+  const { body: root } = await call('POST', '/todos', { title: 'Root work', projectId: null });
+  const { status, body: c1 } = await call('POST', '/todos', { title: 'Child one', parent: root.number });
+  assert.equal(status, 200, JSON.stringify(c1));
+  assert.equal(c1.parentId, root.id);
+  assert.equal(c1.depth, 1);
+  const { body: c2 } = await call('POST', '/todos', { title: 'Grandchild', parent: c1.number });
+  assert.equal(c2.depth, 2);
+  assert.equal(c2.budgetRoot, root.id);
+  const deep = await call('POST', '/todos', { title: 'Too deep', parent: c2.number });
+  assert.equal(deep.status, 400);
+  assert.match(deep.body.error, /Delegation limit/);
+  await call('POST', '/todos', { title: 'Child two', parent: root.number });
+  const wide = await call('POST', '/todos', { title: 'Child three', parent: root.number });
+  assert.equal(wide.status, 400);
+  // A run on the grandchild counts against the root's budget.
+  srv.store.data.runs.push({ id: 'run_x', todoId: c2.id, number: c2.number, runtime: 'demo', kind: 'build', ok: true, startedAt: new Date().toISOString(), durationMs: 42000, inputTokens: 0, outputTokens: 0, costUsd: 0.5, costKnown: true });
+  const rootSpent = srv.runner.spent(srv.store.todo(root.id));
+  assert.equal(rootSpent.ms, 42000);
+  assert.equal(rootSpent.usd, 0.5);
+  await call('PATCH', '/settings', { delegateDepth: 2, delegateChildren: 5 });
+});
+
+test('preview: the project dev server starts in the todo worktree on a free port, and stops', async () => {
+  const dir = path.join(tmp, 'site');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'index.html'), '<h1>preview works</h1>');
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir });
+  g('init', '-q');
+  g('add', '.');
+  g('commit', '-qm', 'init');
+  const { body: p } = await call('POST', '/projects', { path: dir });
+  assert.equal((await call('GET', `/projects/${p.id}/detect-preview`)).body.command, 'python3 -m http.server {port} --bind 127.0.0.1');
+  await call('PATCH', `/projects/${p.id}`, { preview: 'python3 -m http.server {port} --bind 127.0.0.1' });
+  const { body: t } = await call('POST', '/todos', { title: 'Preview me', projectId: p.id, start: true });
+  await waitFor(async () => (await phaseOf(t.number)) === 'review', 20000);
+  const { status, body } = await call('POST', `/todos/${t.number}/preview`, {});
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.match(await (await fetch(body.url)).text(), /preview works/);
+  assert.equal((await call('GET', '/state')).body.previews.length, 1);
+  await call('DELETE', `/todos/${t.number}/preview`);
+  assert.equal((await call('GET', '/state')).body.previews.length, 0);
+  assert.equal((await call('GET', `/todos/${t.number}`)).status, 200, 'DELETE on the preview leaves the todo alone');
+});
+
+test('pull requests: Done opens a PR, CI failure goes back to the agent, the fix is pushed, merge completes', async () => {
+  // A fake gh: records calls, returns a PR URL, and serves `pr view` from a file the test controls.
+  const bin = path.join(tmp, 'fakebin');
+  fs.mkdirSync(bin);
+  const state = path.join(tmp, 'pr-state.json');
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\necho "$@" >> "${tmp}/gh-calls.log"\ncase "$1 $2" in\n  "pr create") echo "https://github.com/o/r/pull/7" ;;\n  "pr view") cat "${state}" ;;\nesac\n`, { mode: 0o755 });
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${bin}:${oldPath}`;
+  try {
+    const origin = path.join(tmp, 'pr-origin.git');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+    const proj = path.join(tmp, 'pr-proj');
+    execFileSync('git', ['clone', '-q', origin, proj]);
+    const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: proj });
+    fs.writeFileSync(path.join(proj, 'a.txt'), 'a');
+    g('add', '.');
+    g('commit', '-qm', 'init');
+    g('push', '-q', 'origin', 'HEAD:main');
+    const { body: p } = await call('POST', '/projects', { path: proj });
+    await call('PATCH', `/projects/${p.id}`, { delivery: 'pr' });
+    const { body: t } = await call('POST', '/todos', { title: 'Ship via PR', projectId: p.id, start: true });
+    await waitFor(async () => (await phaseOf(t.number)) === 'review', 20000);
+    fs.writeFileSync(state, JSON.stringify({ state: 'OPEN', statusCheckRollup: [], reviews: [], comments: [] }));
+    const done = await call('POST', `/todos/${t.number}/action`, { action: 'done' });
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    let x = (await call('GET', `/todos/${t.number}`)).body;
+    assert.equal(x.phase, 'shipping');
+    assert.equal(x.pr.number, 7);
+    assert.ok(execFileSync('git', ['ls-remote', origin, x.branch]).toString().trim(), 'branch pushed to origin');
+    // CI fails: the feedback reaches the agent as an outside event, it runs, and the result is pushed back.
+    fs.writeFileSync(state, JSON.stringify({ state: 'OPEN', statusCheckRollup: [{ name: 'test', conclusion: 'FAILURE', completedAt: '2026-11-09T10:00:00Z' }], reviews: [{ id: 'r1', state: 'CHANGES_REQUESTED', body: 'Please add a test', author: { login: 'alice' } }], comments: [] }));
+    await srv.delivery.poll(srv.store.todo(t.id));
+    x = (await call('GET', `/todos/${t.number}`)).body;
+    assert.ok(x.messages.some((m) => m.role === 'event' && /CI check "test" failure/.test(m.text) && /alice/.test(m.text)));
+    await waitFor(async () => (await phaseOf(t.number)) === 'shipping', 20000);
+    // The same feedback is not sent twice.
+    await srv.delivery.poll(srv.store.todo(t.id));
+    assert.equal((await call('GET', `/todos/${t.number}`)).body.messages.filter((m) => m.role === 'event').length, 1);
+    // Merged on GitHub: the todo is done.
+    fs.writeFileSync(state, JSON.stringify({ state: 'MERGED', statusCheckRollup: [], reviews: [], comments: [] }));
+    await srv.delivery.poll(srv.store.todo(t.id));
+    assert.equal(await phaseOf(t.number), 'done');
+    assert.equal((await call('POST', `/todos/${t.number}/action`, { action: 'done' })).status, 200);
+  } finally {
+    process.env.PATH = oldPath;
+  }
+});
