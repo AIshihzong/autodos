@@ -2,6 +2,7 @@
 import { id, now } from './store.js';
 import { runtimes, resolveRuntime } from './runtimes.js';
 import { memoryBlock } from './quality.js';
+import { nextRun } from './rules.js';
 
 const zh = (s) => /[一-鿿]/.test(s);
 
@@ -128,27 +129,19 @@ export class Chief {
     if (every) {
       const title = every.rest || text;
       const agent = pickAgent(d.agents, title);
-      const s = {
-        id: id('sc'),
-        title: title.charAt(0).toUpperCase() + title.slice(1),
-        description: '',
-        everyMinutes: every.minutes,
-        enabled: true,
-        mode: 'run',
-        agentId: agent?.id,
-        projectId: projectId || d.projects[0]?.id || null,
-        nextAt: new Date(Date.now() + every.minutes * 60000).toISOString(),
-        lastAt: now(),
-      };
-      d.schedules.push(s);
+      const name = title.charAt(0).toUpperCase() + title.slice(1);
+      const s = { id: id('ru'), name, title: name, prompt: '', enabled: true, when: { every: every.minutes }, mode: 'run', tell: 'gates', agentId: agent?.id, projectId: projectId || d.projects[0]?.id || null, lastAt: now(), runs: 1 };
+      s.nextAt = nextRun(s);
+      d.rules.push(s);
       const t = this.#create({ title: s.title }, s.projectId, topicId);
       t.scheduleId = s.id;
+      t.ruleId = s.id;
       t.labels = ['scheduled'];
       if (t.phase === 'todo') this.runner.start(t);
       return say(
         cn
-          ? `⏰ 好的，已设为每 ${every.label} 运行一次“${s.title}”，第一轮 #${t.number} 现在开始。可以在“定时任务”里修改。`
-          : `⏰ Done: “${s.title}” will run every ${every.label}. The first run, #${t.number}, starts now. Change it under Schedules.`,
+          ? `⏰ 好的，已设为每 ${every.label} 运行一次“${s.title}”，第一轮 #${t.number} 现在开始。可以在“规则”里修改。`
+          : `⏰ Done: “${s.title}” will run every ${every.label}. The first run, #${t.number}, starts now. Change it under Rules.`,
         { todoIds: [t.id] },
       );
     }
@@ -260,6 +253,7 @@ Answer with JSON only, no prose and no code fence:
     const topicId = t.topicId;
     if (t.phase === 'confirm') this.say(cn ? `📝 ${ref} 的计划写好了，等你确认。` : `📝 ${ref}: plan is ready for you to confirm.`, { todoIds: [t.id], topicId });
     else if (t.phase === 'review') this.say(cn ? `✅ ${ref} 完成了，等你审核。` : `✅ ${ref} is ready for your review.`, { todoIds: [t.id], topicId });
+    else if (t.phase === 'asking') this.say(cn ? `❓ ${ref} 需要你拍板：${t.question?.text || ''}` : `❓ ${ref} needs your decision: ${t.question?.text || ''}`, { todoIds: [t.id], topicId });
     else if (t.phase === 'failed') this.say(cn ? `⚠️ ${ref} 失败了：${t.error || ''}` : `⚠️ ${ref} failed: ${t.error || ''}`, { todoIds: [t.id], error: true, topicId });
     else if (t.phase === 'done' && from === 'review') {
       const open = this.store.data.todos.filter((x) => !['done', 'closed'].includes(x.phase)).length;

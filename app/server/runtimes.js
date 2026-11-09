@@ -187,6 +187,8 @@ const demo = {
         ? [`Plan for “${title}”:`, '1. Read the relevant files and find where this belongs.', '2. Make the change in small, reviewable steps.', '3. Add or update a test that covers it.', '4. Run the checks and summarize what changed.']
         : kind === 'chief'
           ? ['{}']
+          : /\[ask\]/i.test(title) && !/Answer to your question/.test(prompt)
+            ? ['I looked at the code. One choice is yours.', '```ask\nquestion: Keep the old layout or switch to the new one?\n- Keep the old layout\n- Switch to the new one\n```']
           : kind === 'review'
             ? ['{"summary": "Simulated review: no problems found.", "findings": []}']
           : [`› Read project files`, `› Edit 2 files`, `› Run tests (all passing)`, `Done: “${title}”. This is a simulated run, so no files were changed. Install Claude Code or Codex and switch the agent's runtime to run it for real.`];

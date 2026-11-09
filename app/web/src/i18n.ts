@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react';
 
 const en = {
-  workspace: 'Workspace', agents: 'Agents', projects: 'Projects', schedules: 'Schedules', usage: 'Usage', settings: 'Settings', search: 'Search',
+  workspace: 'Workspace', agents: 'Agents', projects: 'Projects', schedules: 'Rules', usage: 'Usage', settings: 'Settings', search: 'Search',
   lead: 'Lead', leadSub: 'Tell the lead what you want; it files todos and assigns your agents.',
   askPlaceholder: 'What should the team do?', send: 'Send', newline: 'new line', thinking: 'Splitting the work…', clearChat: 'Clear conversation',
   leadEmpty: 'Describe a goal in plain words, for example “Add a dark mode toggle and fix the broken footer links”. The lead splits it into todos and starts them.',
@@ -11,7 +11,7 @@ const en = {
   newTodo: 'New todo', filter: 'Filter', allProjects: 'All projects', noProject: 'No project',
   title: 'Title', description: 'Description', agent: 'Agent', project: 'Project', labels: 'Labels', create: 'Create', createStart: 'Create & start', cancel: 'Cancel', save: 'Save', delete: 'Delete',
   planFirst: 'Plan first', runNow: 'Run now', mode: 'Mode', autoBest: 'Auto (best installed)',
-  ph_todo: 'To do', ph_queued: 'Queued', ph_planning: 'Planning', ph_confirm: 'Confirm', ph_building: 'Building', ph_review: 'Review', ph_done: 'Done', ph_failed: 'Failed', ph_closed: 'Closed',
+  ph_todo: 'To do', ph_queued: 'Queued', ph_planning: 'Planning', ph_confirm: 'Confirm', ph_building: 'Building', ph_asking: 'Question', ph_review: 'Review', ph_done: 'Done', ph_failed: 'Failed', ph_closed: 'Closed',
   start: 'Start', confirm: 'Confirm plan', markDone: 'Done', doneNoMerge: 'Done without merging', stop: 'Stop', retry: 'Retry', close: 'Close todo', reopen: 'Reopen',
   replyPlaceholder: 'Reply to the agent… (asks for changes, or approves)', plan: 'Plan', changes: 'Changes', liveOutput: 'Working…', noMessages: 'No conversation yet. Start the todo, or write instructions below.',
   branch: 'Branch', runtime: 'Runtime',
@@ -37,6 +37,10 @@ const en = {
   fontSize: 'Text size', mcp: 'Connect over MCP', mcpSub: 'Let Claude Code, Codex or Cursor read and update this board. Run this once:', copy: 'Copy', copied: 'Copied',
   files: 'Files', history: 'History', newEmpty: 'New empty project', importExisting: 'Existing folder', back: 'Back', pickFile: 'Pick a file to view', binaryFile: 'Binary file, not shown', truncatedFile: 'Showing the first 200 KB', newFolderHint: 'Absolute path for the new folder', open: 'Open',
   collapseChat: 'Hide conversation', expandChat: 'Show conversation',
+  rulesSub: 'A rule says when work should start by itself (a time, or an event from outside), which agent does it, in which project, and how.', addRule: 'Add rule', trigger: 'Trigger', interval: 'Interval', cron: 'Cron', event: 'Event', source: 'Source', types: 'Event types', typesHint: 'e.g. issues.opened, alert.* (blank = all)', titleTpl: 'Todo title', titleTplHint: '{title} = the event title', instructions: 'Instructions', tell: 'Notify me', tellGates: 'When it needs me', tellNever: 'Never', runRuleNow: 'Run now', pause: 'Pause', resume: 'Resume', paused: 'Paused', minutesShort: 'min', ruleRuns: 'runs', nextRunAt: 'Next', onEvent: 'On',
+  sources: 'Event sources', sourcesSub: 'Where outside events come from. Webhooks need a public address (for example a tunnel to this Mac); GitHub polling works without one, using the gh CLI.', addSource: 'Add source', srcWebhook: 'Webhook (any system)', srcGithub: 'GitHub webhook', srcGithubPoll: 'GitHub issues (poll with gh)', repo: 'owner/repo', keyOnce: 'Copy this key now; it is not shown again.', pollNow: 'Check now', lastPoll: 'Last check', recentEvents: 'Recent events', noEvents: 'No events yet.', startedTodos: 'started',
+  channels: 'Notification channels', channelsSub: 'Get told when a todo needs you (a question, a plan to confirm, a change to review, a failure).', addChannel: 'Add channel', webhookUrl: 'Bot webhook URL (https://…)', secretOpt: 'Signing secret (optional)', test: 'Test', publicUrl: 'Link back to Crewboard (optional)', publicUrlHint: 'Added to notifications, e.g. a tunnel address.',
+  edit: 'Edit', attemptedFix: 'fix tried, reviewer still flags it', question: 'The agent needs your decision', answerOther: 'Or write your own answer…', answer: 'Answer',
   quality: 'Quality gates', checks: 'Checks', checksSub: 'Commands that must pass before a change reaches Review, one per line. They run in the todo\'s worktree.', detect: 'Detect', noChecks: 'No checks configured. Add some under Projects → Checks.',
   checksPassed: 'Checks passed', checksFailed: 'Checks failing', fixRounds: 'fix rounds', aiReview: 'AI review', reviewedBy: 'Reviewed by', autoFixed: 'fixed', noFindings: 'No problems found.',
   memory: 'Memory', memorySub: 'Agents and the lead read this before every turn, so they follow your decisions and stop proposing what you declined.', decisions: 'Decisions', declined: 'Declined', addDecision: 'Add a decision', addDeclined: 'Add something you declined',
@@ -51,7 +55,7 @@ const en = {
 export type Dict = typeof en;
 
 const zh: Dict = {
-  workspace: '工作台', agents: '智能体', projects: '项目', schedules: '定时任务', usage: '用量', settings: '设置', search: '搜索',
+  workspace: '工作台', agents: '智能体', projects: '项目', schedules: '规则', usage: '用量', settings: '设置', search: '搜索',
   lead: '主管', leadSub: '告诉主管你想要什么，它会拆成任务并分派给智能体。',
   askPlaceholder: '想让团队做什么？', send: '发送', newline: '换行', thinking: '正在拆分任务…', clearChat: '清空对话',
   leadEmpty: '用大白话描述目标，例如“加一个深色模式开关，并修好页脚里失效的链接”。主管会拆成几个任务并开始执行。',
@@ -61,7 +65,7 @@ const zh: Dict = {
   newTodo: '新建任务', filter: '筛选', allProjects: '全部项目', noProject: '无项目',
   title: '标题', description: '描述', agent: '智能体', project: '项目', labels: '标签', create: '创建', createStart: '创建并开始', cancel: '取消', save: '保存', delete: '删除',
   planFirst: '先出计划', runNow: '直接执行', mode: '方式', autoBest: '自动（选已安装的最佳项）',
-  ph_todo: '待办', ph_queued: '排队中', ph_planning: '规划中', ph_confirm: '待确认', ph_building: '执行中', ph_review: '待审核', ph_done: '已完成', ph_failed: '失败', ph_closed: '已关闭',
+  ph_todo: '待办', ph_queued: '排队中', ph_planning: '规划中', ph_confirm: '待确认', ph_building: '执行中', ph_asking: '有问题', ph_review: '待审核', ph_done: '已完成', ph_failed: '失败', ph_closed: '已关闭',
   start: '开始', confirm: '确认计划', markDone: '完成', doneNoMerge: '完成但不合并', stop: '停止', retry: '重试', close: '关闭任务', reopen: '重新打开',
   replyPlaceholder: '回复智能体…（提修改，或表示同意）', plan: '计划', changes: '改动', liveOutput: '正在处理…', noMessages: '还没有对话。开始这个任务，或在下面写下要求。',
   branch: '分支', runtime: '运行时',
@@ -87,6 +91,10 @@ const zh: Dict = {
   fontSize: '字号', mcp: 'MCP 接入', mcpSub: '让 Claude Code、Codex 或 Cursor 读写这个看板。运行一次即可：', copy: '复制', copied: '已复制',
   files: '文件', history: '历史', newEmpty: '新建空项目', importExisting: '已有文件夹', back: '返回', pickFile: '选择一个文件查看', binaryFile: '二进制文件，不显示', truncatedFile: '只显示前 200 KB', newFolderHint: '新文件夹的绝对路径', open: '打开',
   collapseChat: '收起对话', expandChat: '展开对话',
+  rulesSub: '规则决定工作何时自动开始（定时，或外部事件），交给哪个智能体、在哪个项目、怎么做。', addRule: '添加规则', trigger: '触发', interval: '间隔', cron: 'Cron', event: '事件', source: '来源', types: '事件类型', typesHint: '如 issues.opened、alert.*（留空 = 全部）', titleTpl: '任务标题', titleTplHint: '{title} = 事件标题', instructions: '做法说明', tell: '通知我', tellGates: '需要我时', tellNever: '从不', runRuleNow: '立即运行', pause: '暂停', resume: '恢复', paused: '已暂停', minutesShort: '分钟', ruleRuns: '次', nextRunAt: '下次', onEvent: '当',
+  sources: '事件来源', sourcesSub: '外部事件从哪里来。Webhook 需要公网地址（比如把这台 Mac 用隧道暴露出去）；GitHub 轮询不需要，用 gh 命令行即可。', addSource: '添加来源', srcWebhook: 'Webhook（任意系统）', srcGithub: 'GitHub Webhook', srcGithubPoll: 'GitHub issue（用 gh 轮询）', repo: 'owner/仓库', keyOnce: '现在复制这个密钥，之后不会再显示。', pollNow: '现在检查', lastPoll: '上次检查', recentEvents: '最近事件', noEvents: '还没有事件。', startedTodos: '启动了',
+  channels: '通知通道', channelsSub: '任务需要你时（提问、待确认计划、待审核改动、失败）通知你。', addChannel: '添加通道', webhookUrl: '机器人 Webhook 地址（https://…）', secretOpt: '签名密钥（可选）', test: '测试', publicUrl: '回到 Crewboard 的链接（可选）', publicUrlHint: '会附在通知里，比如隧道地址。',
+  edit: '编辑', attemptedFix: '尝试修过，审查者仍有疑问', question: '智能体需要你拍板', answerOther: '或者写下你自己的回答…', answer: '回答',
   quality: '质量关卡', checks: '检查', checksSub: '改动进入“待审核”前必须通过的命令，一行一条，在任务的 worktree 里运行。', detect: '自动识别', noChecks: '还没配置检查命令，可以在“项目 → 检查”里添加。',
   checksPassed: '检查通过', checksFailed: '检查未通过', fixRounds: '轮修复', aiReview: 'AI 审查', reviewedBy: '审查者', autoFixed: '已修', noFindings: '没有发现问题。',
   memory: '记忆', memorySub: '智能体和主管每轮都会先读这里：照你的决定做，不再提你否掉的事。', decisions: '决定', declined: '否决', addDecision: '添加一条决定', addDeclined: '添加一条否决',

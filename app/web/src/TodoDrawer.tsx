@@ -81,6 +81,15 @@ function Quality({ todo }: { todo: Todo }) {
             </span>
           </div>
           {todo.review.summary && <p className="small q-summary">{todo.review.summary}</p>}
+          {(todo.review as any).attempted?.length > 0 && (
+            <div className="small muted">
+              {(todo.review as any).attempted.map((f: any, i: number) => (
+                <div key={i}>
+                  {f.resolved ? '✓' : '…'} {f.title} <span className="tiny">({f.resolved ? t.autoFixed : t.attemptedFix})</span>
+                </div>
+              ))}
+            </div>
+          )}
           {todo.review.findings.length === 0 && <p className="muted small">{t.noFindings}</p>}
           {todo.review.findings.map((f, i) => (
             <div key={i} className={`finding sev-${f.severity} ${f.fixed ? 'fixed' : ''}`}>
@@ -100,6 +109,41 @@ function Quality({ todo }: { todo: Todo }) {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function QuestionCard({ todo }: { todo: Todo }) {
+  const t = useT();
+  const [other, setOther] = useState('');
+  const [error, setError] = useState('');
+  const answer = (text: string) => actions.act(todo.id, 'answer', { text }).catch((e) => setError(e.message));
+  return (
+    <div className="question">
+      <div className="q-head">
+        <Icon name="chat" size={14} /> <strong>{t.question}</strong>
+      </div>
+      <p>{todo.question!.text}</p>
+      <div className="q-options">
+        {todo.question!.options.map((o) => (
+          <button key={o} className="btn" onClick={() => answer(o)}>
+            {o}
+          </button>
+        ))}
+      </div>
+      <form
+        className="add-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (other.trim()) answer(other.trim());
+        }}
+      >
+        <input placeholder={t.answerOther} value={other} onChange={(e) => setOther(e.target.value)} />
+        <button className="btn primary" disabled={!other.trim()}>
+          {t.answer}
+        </button>
+      </form>
+      {error && <div className="error-line">{error}</div>}
     </div>
   );
 }
@@ -266,6 +310,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
           )}
         </div>
         {error && <div className="error-line pad-x">{error}</div>}
+        {todo.phase === 'asking' && todo.question && <QuestionCard todo={todo} />}
         {todo.diff && (
           <div className="seg drawer-tabs">
             <button className={tab === 'thread' ? 'on' : ''} onClick={() => setTab('thread')}>

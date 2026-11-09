@@ -4,10 +4,20 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { id, now } from './store.js';
 import { runtimes, resolveRuntime, detectRuntimes } from './runtimes.js';
-import { runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock } from './quality.js';
+import { runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock, changedFiles, autoFixable } from './quality.js';
 import { ensureWorktree, commitAll, mergeBranch, removeWorktree, diffStat, diffText } from './git.js';
 
-export const PHASES = ['todo', 'queued', 'planning', 'confirm', 'building', 'review', 'done', 'failed', 'closed'];
+export const PHASES = ['todo', 'queued', 'planning', 'confirm', 'building', 'asking', 'review', 'done', 'failed', 'closed'];
+
+/** An agent that needs the person's decision ends its reply with an ```ask block. */
+export function parseAsk(text) {
+  const m = String(text || '').match(/```ask\s*\n([\s\S]*?)```\s*$/);
+  if (!m) return null;
+  const lines = m[1].split('\n').map((l) => l.trim()).filter(Boolean);
+  const q = lines.filter((l) => !/^[-*]\s+|^\d+[.)]\s+/.test(l)).map((l) => l.replace(/^question:\s*/i, '')).filter((l) => !/^options:?$/i.test(l));
+  const options = lines.filter((l) => /^[-*]\s+|^\d+[.)]\s+/.test(l)).map((l) => l.replace(/^[-*]\s+|^\d+[.)]\s+/, '')).slice(0, 6);
+  return { text: q.join(' ') || 'The agent needs your decision.', options, before: text.slice(0, m.index).trim() };
+}
 export const ACTIVE = new Set(['planning', 'building']);
 
 export class Runner extends EventEmitter {
@@ -68,8 +78,9 @@ export class Runner extends EventEmitter {
   /** A message from the person. At a gate it triggers a revision turn; otherwise it waits for the next turn. */
   reply(t, text) {
     this.addMessage(t, 'user', text, { pending: true });
-    if (!this.busy(t) && (t.phase === 'confirm' || t.phase === 'review' || t.phase === 'failed')) {
-      t.revision = t.phase === 'confirm' ? 'plan' : 'build';
+    if (!this.busy(t) && ['confirm', 'review', 'failed', 'asking'].includes(t.phase)) {
+      t.revision = t.phase === 'confirm' || (t.phase === 'asking' && t.mode === 'plan' && !t.planApproved) ? 'plan' : 'build';
+      t.question = null;
       t.budgetFrom = now();
       this.setPhase(t, 'queued');
       this.pump();
@@ -79,14 +90,22 @@ export class Runner extends EventEmitter {
     this.store.changed();
   }
 
+  #userAbort(t) {
+    const c = this.running.get(t.id);
+    if (c) {
+      c.userStopped = true;
+      c.abort();
+    }
+  }
+
   stop(t) {
-    this.running.get(t.id)?.abort();
+    this.#userAbort(t);
     this.setPhase(t, 'todo');
     this.store.changed();
   }
 
   close(t) {
-    this.running.get(t.id)?.abort();
+    this.#userAbort(t);
     this.setPhase(t, 'closed');
     this.store.changed();
   }
@@ -94,7 +113,7 @@ export class Runner extends EventEmitter {
   /** Manual phase change from the board. Only resting phases can be set by hand. */
   move(t, phase) {
     if (this.busy(t)) throw new Error("A todo that is queued or running can't be moved; stop it first");
-    if (!['todo', 'confirm', 'review', 'failed', 'closed'].includes(phase)) throw new Error(`Can't move a todo to ${phase} by hand`);
+    if (!['todo', 'confirm', 'review', 'failed', 'closed', 'asking'].includes(phase)) throw new Error(`Can't move a todo to ${phase} by hand`);
     if (phase === 'confirm' && !t.plan) throw new Error('This todo has no plan to confirm');
     this.setPhase(t, phase);
     this.store.changed();
@@ -170,7 +189,13 @@ export class Runner extends EventEmitter {
       const prompt = this.#prompt(t, agent, kind, pending, runtimeId);
       const res = await this.#agentTurn(t, { agent, runtimeId, kind, prompt, cwd, ctrl });
       t.revision = null;
-      if (kind === 'plan') {
+      const ask = parseAsk(res.text);
+      if (ask) {
+        // The agent stopped for a decision: show a question card, resume when answered.
+        t.question = { text: ask.text, options: ask.options, at: now() };
+        this.addMessage(t, 'agent', ask.before || ask.text, { agentId: agent?.id, kind: 'ask', durationMs: Date.now() - started });
+        this.setPhase(t, 'asking');
+      } else if (kind === 'plan') {
         t.plan = res.text;
         this.addMessage(t, 'agent', res.text, { agentId: agent?.id, kind: 'plan', durationMs: Date.now() - started });
         this.setPhase(t, 'confirm');
@@ -191,7 +216,7 @@ export class Runner extends EventEmitter {
     } catch (e) {
       t.live = '';
       t.stage = null;
-      if (ctrl.overBudget) {
+      if (ctrl.overBudget && !ctrl.userStopped) {
         t.error = ctrl.overBudget;
         this.addMessage(t, 'system', ctrl.overBudget, { error: true, budget: true });
         this.setPhase(t, 'failed');
@@ -199,7 +224,6 @@ export class Runner extends EventEmitter {
         this.addMessage(t, 'system', 'Stopped.');
         // stop()/close() already set the phase
       } else {
-        this.#recordRun(t, agent, ctrl.lastRuntime || runtimeId, kind, ctrl.lastStart || started, null, false);
         t.error = e.message;
         this.addMessage(t, 'system', e.message, { error: true });
         this.setPhase(t, 'failed');
@@ -222,7 +246,9 @@ export class Runner extends EventEmitter {
     ctrl.lastStart = started;
     ctrl.lastRuntime = runtimeId;
     t.live = '';
-    const res = await runtimes[runtimeId].run({
+    let res;
+    try {
+      res = await runtimes[runtimeId].run({
       prompt,
       cwd,
       kind,
@@ -236,6 +262,11 @@ export class Runner extends EventEmitter {
         this.emit('delta', t.id, chunk);
       },
     });
+    } catch (e) {
+      // Stopped, over budget or failed: the time was still spent, so it still counts.
+      this.#recordRun(t, label ? { id: label } : agent, runtimeId, kind, started, null, false);
+      throw e;
+    }
     if (ctrl.signal.aborted) throw new Error('Stopped');
     if (!fresh) t.sessionId = res.sessionId || t.sessionId;
     t.live = '';
@@ -248,13 +279,14 @@ export class Runner extends EventEmitter {
   spent(t) {
     const from = Date.parse(t.budgetFrom || t.createdAt);
     const runs = this.store.data.runs.filter((r) => r.todoId === t.id && Date.parse(r.startedAt) >= from);
-    return { usd: runs.reduce((s, r) => s + (r.costUsd || 0), 0), ms: runs.reduce((s, r) => s + r.durationMs, 0) };
+    return { usd: runs.reduce((s, r) => s + (r.costUsd || 0), 0), ms: runs.reduce((s, r) => s + r.durationMs, 0), unpriced: runs.filter((r) => r.costKnown === false).length };
   }
 
   #budgetMessage(t) {
     const s = this.store.data.settings;
     const sp = this.spent(t);
-    return `Budget reached for this run: $${sp.usd.toFixed(2)} of $${Number(s.budgetUsd).toFixed(2)}, ${Math.round(sp.ms / 60000)} of ${s.budgetMinutes} min. Reply or Retry to give it another budget.`;
+    const unknown = sp.unpriced ? ` (${sp.unpriced} run${sp.unpriced > 1 ? 's' : ''} did not report a cost, e.g. Codex, so the dollar limit can't see them)` : '';
+    return `Budget reached for this run: $${sp.usd.toFixed(2)} of $${Number(s.budgetUsd).toFixed(2)}${unknown}, ${Math.round(sp.ms / 60000)} of ${s.budgetMinutes} min. Reply or Retry to give it another budget.`;
   }
 
   #checkBudget(t, ctrl) {
@@ -308,7 +340,7 @@ export class Runner extends EventEmitter {
       while (results.some((r) => !r.ok) && fixes < maxFixes) {
         fixes++;
         stage('fixing');
-        const res = await this.#agentTurn(t, { agent, runtimeId, kind: 'build', prompt: fixPrompt(results), cwd, ctrl });
+        const res = await this.#agentTurn(t, { agent, runtimeId, kind: 'build', prompt: this.#withContext(t, agent, runtimeId, fixPrompt(results)), cwd, ctrl });
         this.addMessage(t, 'agent', res.text || '(no summary)', { agentId: agent?.id, kind: 'fix' });
         stage('verifying');
         results = await runChecks(cwd, commands, { signal: ctrl.signal });
@@ -337,21 +369,30 @@ export class Runner extends EventEmitter {
       } else {
         stage('reviewing');
         const res = await this.#agentTurn(t, { agent, runtimeId: reviewer, kind: 'review', prompt: reviewPrompt(t, diff || '(no changes)'), cwd, ctrl, fresh: true, label: `reviewer:${reviewer}` });
-        const parsed = parseReview(res.text) || { summary: res.text.slice(0, 600), findings: [] };
-        const auto = s.reviewAutoFix !== false ? parsed.findings.filter((f) => f.fix === 'auto' && f.severity !== 'low') : [];
+        let parsed = parseReview(res.text) || { summary: res.text.slice(0, 600), findings: [] };
+        const files = changedFiles(diff);
+        const auto = s.reviewAutoFix !== false ? autoFixable(parsed.findings, files) : [];
+        let attempted = [];
         if (auto.length) {
           stage('fixing');
-          const fix = await this.#agentTurn(t, { agent, runtimeId, kind: 'build', prompt: reviewFixPrompt(auto), cwd, ctrl });
+          const fix = await this.#agentTurn(t, { agent, runtimeId, kind: 'build', prompt: this.#withContext(t, agent, runtimeId, reviewFixPrompt(auto, files)), cwd, ctrl });
           this.addMessage(t, 'agent', fix.text || '(no summary)', { agentId: agent?.id, kind: 'fix' });
-          auto.forEach((f) => (f.fixed = true));
           if (s.verify !== false && commands.length) await verify(1);
+          // Review the result again, so what you see describes the final code, not the first draft.
+          await commitAll(t.worktree, `#${t.number} ${t.title} (review fixes)`).catch(() => {});
+          const diff2 = await diffText(project.path, t.branch).catch(() => diff);
+          stage('reviewing');
+          const again = await this.#agentTurn(t, { agent, runtimeId: reviewer, kind: 'review', prompt: reviewPrompt(t, diff2), cwd, ctrl, fresh: true, label: `reviewer:${reviewer}` });
+          const second = parseReview(again.text) || { summary: again.text.slice(0, 600), findings: [] };
+          attempted = auto.map((f) => ({ ...f, attempted: true, resolved: !second.findings.some((g) => g.file === f.file && g.title === f.title) }));
+          parsed = second;
         }
-        t.review = { reviewer, summary: parsed.summary, findings: parsed.findings, at: now() };
-        const open = parsed.findings.filter((f) => !f.fixed && f.severity !== 'low').length;
+        t.review = { reviewer, summary: parsed.summary, findings: parsed.findings, attempted, at: now() };
+        const open = parsed.findings.filter((f) => f.severity !== 'low').length;
         this.addMessage(
           t,
           'system',
-          `${reviewer} reviewed the change: ${parsed.findings.length} finding${parsed.findings.length === 1 ? '' : 's'}${auto.length ? `, ${auto.length} fixed automatically` : ''}${open ? `, ${open} for you to decide` : ''}.`,
+          `${reviewer} reviewed the change${auto.length ? ` twice (the author fixed ${auto.length} finding${auto.length > 1 ? 's' : ''} in between)` : ''}: ${open ? `${open} open finding${open > 1 ? 's' : ''} for you to decide` : 'no open findings'}.`,
           { kind: 'review', error: open > 0 },
         );
       }
@@ -382,13 +423,23 @@ export class Runner extends EventEmitter {
     return scratch;
   }
 
+  /** Follow-up prompts (fix rounds): a resumed Claude session remembers the task; other runtimes get it restated. */
+  #withContext(t, agent, runtimeId, body) {
+    const mem = memoryBlock(this.store.project(t.projectId));
+    if (runtimeId === 'claude' && t.sessionId) return [body, mem ? `(Current project memory)\n${mem}` : ''].filter(Boolean).join('\n\n');
+    const who = agent ? `You are ${agent.name} on a small software team (${agent.role}).` : '';
+    const task = `You are working on task #${t.number}: ${t.title}${t.description ? `\n\n${t.description}` : ''}`;
+    const plan = t.plan && t.planApproved ? `Approved plan:\n${t.plan}` : '';
+    const notes = t.messages.filter((m) => m.role === 'user').slice(-5).map((m) => `- ${m.text}`).join('\n');
+    return [who, task, plan, mem, notes ? `What the person asked for along the way:\n${notes}` : '', `--- Follow-up ---\n${body}`].filter(Boolean).join('\n\n');
+  }
+
   #prompt(t, agent, kind, pending, runtimeId) {
     const notes = pending.map((m) => m.text).join('\n\n');
     // A resumed Claude session already remembers the conversation.
     if (t.sessionId && runtimeId === 'claude' && notes) {
-      return kind === 'plan'
-        ? `${notes}\n\nRevise the plan accordingly. Do not change any files yet.`
-        : `${notes}\n\nMake these changes, then finish with a short summary of what you changed.`;
+      const mem = memoryBlock(this.store.project(t.projectId));
+      return [notes, mem ? `(Current project memory)\n${mem}` : '', kind === 'plan' ? 'Revise the plan accordingly. Do not change any files yet.' : 'Make these changes, then finish with a short summary of what you changed.'].filter(Boolean).join('\n\n');
     }
     const who = agent ? `You are ${agent.name} on a small software team (${agent.role}).` : '';
     const task = `Task #${t.number}: ${t.title}${t.description ? `\n\n${t.description}` : ''}`;
@@ -406,7 +457,7 @@ export class Runner extends EventEmitter {
       if (t.plan && t.planApproved) parts.push(`Carry out this approved plan:\n${t.plan}`);
       if (notes) parts.push(`Notes from the person:\n${notes}`);
       parts.push(
-        'Do the work in the current directory. If the request leaves something open, pick a sensible default instead of stopping to ask. When finished, reply in the language the task is written in with: a short summary of what you changed, how you checked it, and any assumptions you made that the person may want to change.',
+        'Do the work in the current directory. If the request leaves something open, pick a sensible default instead of stopping to ask. Only when a choice is genuinely the person\'s (it changes what they get and cannot be undone or guessed), stop and end your reply with a block ```ask\nquestion: <one question>\n- <option 1>\n- <option 2>\n``` and nothing after it. When finished, reply in the language the task is written in with: a short summary of what you changed, how you checked it, and any assumptions you made that the person may want to change.',
       );
     }
     return parts.filter(Boolean).join('\n\n');
@@ -424,6 +475,7 @@ export class Runner extends EventEmitter {
       ok,
       startedAt: new Date(started).toISOString(),
       durationMs: Date.now() - started,
+      costKnown: runtime === 'demo' || (runtime === 'claude' && !!usage),
       inputTokens: Math.round(usage?.inputTokens || 0),
       outputTokens: Math.round(usage?.outputTokens || 0),
       costUsd: usage?.costUsd || 0,

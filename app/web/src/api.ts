@@ -1,16 +1,25 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
-export type Phase = 'todo' | 'queued' | 'planning' | 'confirm' | 'building' | 'review' | 'done' | 'failed' | 'closed';
+export type Phase = 'todo' | 'queued' | 'planning' | 'confirm' | 'building' | 'asking' | 'review' | 'done' | 'failed' | 'closed';
 export interface Message { id: string; role: 'user' | 'agent' | 'system'; text: string; at: string; agentId?: string; kind?: string; error?: boolean; durationMs?: number; pending?: boolean }
 export interface Todo {
   id: string; number: number; title: string; description: string; labels: string[]; projectId: string | null; agentId: string | null;
   phase: Phase; mode: 'plan' | 'run'; plan: string; planApproved: boolean; messages: Message[]; live: string; runtime?: string;
   worktree?: string | null; branch?: string; diffStat?: string; diff?: string; stage?: 'verifying' | 'fixing' | 'reviewing' | null;
+  question?: { text: string; options: string[]; at: string } | null; ruleId?: string | null;
   checks?: { results: CheckResult[]; passed: boolean; fixes: number; at: string } | null; review?: { reviewer: string; summary: string; findings: Finding[]; at: string } | null; error?: string | null; createdAt: string; updatedAt: string; scheduleId?: string | null;
 }
 export interface CheckResult { command: string; ok: boolean; code: number; durationMs: number; output: string }
 export interface Finding { severity: 'high' | 'medium' | 'low'; file: string; line: number; title: string; detail: string; fix: 'auto' | 'ask'; fixed?: boolean }
 export interface MemoryItem { text: string; at: string; todo?: number }
+export interface Rule {
+  id: string; name: string; enabled: boolean; when: { cron?: string; every?: number; source?: string; types?: string[] };
+  agentId?: string | null; projectId?: string | null; mode: 'run' | 'plan'; title: string; prompt: string; tell: 'gates' | 'never';
+  nextAt?: string | null; lastAt?: string; runs?: number; pausedUntil?: string; pauseReason?: string;
+}
+export interface Source { id: string; name: string; kind: 'webhook' | 'github' | 'github-poll'; repo?: string; everyMinutes?: number; lastPollAt?: string; lastError?: string | null; createdAt: string; hasKey: boolean }
+export interface EventRec { id: string; source: string; sourceName: string; type: string; title: string; url?: string; at: string; todoIds: string[] }
+export interface Channel { id: string; name: string; kind: string; url: string; enabled: boolean; hasSecret: boolean; lastError?: string | null; lastSentAt?: string }
 export interface Agent { id: string; name: string; role: string; runtime: string; model: string; color: string }
 export interface Project { id: string; name: string; path: string; git?: boolean; checks?: string[]; memory?: { decisions: MemoryItem[]; declined: MemoryItem[] } }
 export interface Schedule { id: string; title: string; description: string; projectId?: string | null; agentId?: string | null; everyMinutes: number; enabled: boolean; mode: 'plan' | 'run'; nextAt?: string; lastAt?: string }
@@ -20,10 +29,10 @@ export interface FileEntry { name: string; dir: boolean; path: string }
 export interface Commit { hash: string; author: string; date: string; subject: string }
 export interface Run { id: string; todoId: string; number: number; agentId?: string; runtime: string; kind: string; ok: boolean; startedAt: string; durationMs: number; inputTokens: number; outputTokens: number; costUsd: number }
 export interface Runtime { id: string; name: string; available: boolean; version: string }
-export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean; verify: boolean; verifyAttempts: number; reviewer: string; reviewAutoFix: boolean; budgetMinutes: number; budgetUsd: number }
+export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean; verify: boolean; verifyAttempts: number; reviewer: string; reviewAutoFix: boolean; budgetMinutes: number; budgetUsd: number; publicUrl?: string }
 export interface State {
   settings: Settings; projects: Project[]; agents: Agent[]; todos: Todo[]; chief: ChiefMessage[]; chiefBusy: boolean; topics: Topic[]; mcpPath: string;
-  schedules: Schedule[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;
+  rules: Rule[]; sources: Source[]; events: EventRec[]; channels: Channel[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;
 }
 
 // The desktop app passes its server address in the URL hash; the web build talks to its own origin.
@@ -132,11 +141,8 @@ export const actions = {
   projectFiles: (id: string, dir = '') => api<FileEntry[]>('GET', `/projects/${id}/files?dir=${encodeURIComponent(dir)}`),
   projectFile: (id: string, path: string) => api<{ path: string; size: number; binary: boolean; truncated: boolean; text: string }>('GET', `/projects/${id}/file?path=${encodeURIComponent(path)}`),
   detectChecks: (id: string) => api<string[]>('GET', `/projects/${id}/detect-checks`),
-  remember: async (project: Project, kind: 'decisions' | 'declined', text: string, todo?: number) => {
-    const memory = { decisions: [...(project.memory?.decisions || [])], declined: [...(project.memory?.declined || [])] };
-    if (!memory[kind].some((m) => m.text === text)) memory[kind].push({ text, at: new Date().toISOString(), todo });
-    return api('PATCH', `/projects/${project.id}`, { memory });
-  },
+  remember: (project: Project, kind: 'decisions' | 'declined', text: string, todo?: number) => api('POST', `/projects/${project.id}/memory`, { kind, text, todo }),
+  forget: (project: Project, kind: 'decisions' | 'declined', text: string) => api('DELETE', `/projects/${project.id}/memory`, { kind, text }),
   projectHistory: (id: string) => api<Commit[]>('GET', `/projects/${id}/history`),
   createTodo: (t: Partial<Todo> & { start?: boolean }) => api<Todo>('POST', '/todos', t),
   updateTodo: (id: string, patch: Partial<Todo>) => api('PATCH', `/todos/${id}`, patch),
@@ -144,6 +150,16 @@ export const actions = {
   act: (id: string, action: string, extra: Record<string, unknown> = {}) => api('POST', `/todos/${id}/action`, { action, ...extra }),
   reply: (id: string, text: string) => api('POST', `/todos/${id}/messages`, { text }),
   settings: (patch: Partial<Settings>) => api('PATCH', '/settings', patch),
+  saveRule: (r: Partial<Rule>) => (r.id ? api<Rule>('PATCH', `/rules/${r.id}`, r) : api<Rule>('POST', '/rules', r)),
+  runRule: (id: string) => api('POST', `/rules/${id}/run`, {}),
+  deleteRule: (id: string) => api('DELETE', `/rules/${id}`),
+  addSource: (s: { kind: string; name: string; repo?: string; everyMinutes?: number }) => api<Source & { key: string | null; path: string }>('POST', '/sources', s),
+  pollSource: (id: string) => api('POST', `/sources/${id}/poll`, {}),
+  deleteSource: (id: string) => api('DELETE', `/sources/${id}`),
+  addChannel: (c: { kind: string; name: string; url: string; secret?: string }) => api('POST', '/channels', c),
+  updateChannel: (id: string, patch: Partial<Channel>) => api('PATCH', `/channels/${id}`, patch),
+  testChannel: (id: string) => api('POST', `/channels/${id}/test`, {}),
+  deleteChannel: (id: string) => api('DELETE', `/channels/${id}`),
   save: (kind: 'agents' | 'projects' | 'schedules', item: any) => (item.id ? api('PATCH', `/${kind}/${item.id}`, item) : api('POST', `/${kind}`, item)),
   remove: (kind: 'agents' | 'projects' | 'schedules', id: string) => api('DELETE', `/${kind}/${id}`),
   checkPath: (path: string) => api<{ exists: boolean; git: boolean }>('GET', `/check-path?path=${encodeURIComponent(path)}`),
@@ -153,7 +169,7 @@ export const actions = {
 export const COLUMNS: { key: string; phases: Phase[]; drop: Phase; dot: string }[] = [
   { key: 'backlog', phases: ['todo'], drop: 'todo', dot: 'var(--c-gray)' },
   { key: 'progress', phases: ['queued', 'planning', 'building'], drop: 'queued', dot: 'var(--c-blue)' },
-  { key: 'needs', phases: ['confirm', 'review', 'failed'], drop: 'review', dot: 'var(--c-amber)' },
+  { key: 'needs', phases: ['confirm', 'asking', 'review', 'failed'], drop: 'review', dot: 'var(--c-amber)' },
   { key: 'done', phases: ['done', 'closed'], drop: 'done', dot: 'var(--c-green)' },
 ];
 

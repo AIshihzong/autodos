@@ -1,5 +1,6 @@
 // HTTP API + live events + static web app. Used by `npm start` and by the desktop app.
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,8 @@ import { Chief, newTodo, pickAgent, labelsFor } from './chief.js';
 import { detectRuntimes } from './runtimes.js';
 import { isGitRepo, git } from './git.js';
 import { detectChecks } from './quality.js';
+import { Rules, hashKey, newKey, fromGitHub, verifyGitHub, nextRun } from './rules.js';
+import { attachChannels, send, CHANNEL_KINDS } from './channels.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(here, '..', 'dist');
@@ -41,20 +44,8 @@ export function createApp({ dataDir } = {}) {
   });
   runner.on('delta', (todoId, text) => broadcast('delta', { todoId, text }));
 
-  // Schedules: create a fresh todo each time a rule comes due.
-  const tick = () => {
-    const d = store.data;
-    const t0 = Date.now();
-    for (const s of d.schedules) {
-      if (!s.enabled || !s.nextAt || Date.parse(s.nextAt) > t0) continue;
-      const t = newTodo(store, { title: s.title, description: s.description, labels: ['scheduled'], projectId: s.projectId, agentId: s.agentId, mode: s.mode, scheduleId: s.id });
-      runner.start(t);
-      s.lastAt = now();
-      s.nextAt = new Date(t0 + s.everyMinutes * 60000).toISOString();
-      store.changed();
-    }
-  };
-  const ticker = setInterval(tick, 15000);
+  const rules = new Rules(store, runner, newTodo);
+  attachChannels(store, runner);
 
   const snapshot = () => {
     const d = store.data;
@@ -67,7 +58,10 @@ export function createApp({ dataDir } = {}) {
       topics: d.topics,
       mcpPath: path.join(here, '..', 'mcp', 'server.js'),
       chiefBusy: chief.busy,
-      schedules: d.schedules,
+      rules: d.rules,
+      sources: d.sources.map(({ keyHash, secret, seen, ...s }) => ({ ...s, hasKey: !!(keyHash || secret) })),
+      events: d.events.slice(-100),
+      channels: (d.channels || []).map(({ secret, ...c }) => ({ ...c, url: c.url.replace(/(access_token=|hook\/|key=|services\/)[^&/]{6}[^&]*/, '$1••••'), hasSecret: !!secret })),
       runs: d.runs.slice(-1000),
       runtimes: detectRuntimes(),
       dataDir: store.dir,
@@ -104,7 +98,8 @@ export function createApp({ dataDir } = {}) {
 
   const agents = crud('agents', (b) => ({ name: 'New agent', role: '', runtime: 'auto', model: '', color: store.nextColor() }));
   const projects = crud('projects', (b) => ({ name: path.basename(b.path || 'project'), path: '' }));
-  const schedules = crud('schedules', (b) => ({ title: 'Scheduled todo', description: '', everyMinutes: 60, enabled: true, mode: 'run', nextAt: new Date(Date.now() + (b.everyMinutes || 60) * 60000).toISOString() }));
+  store.data.channels ||= [];
+  const rulesCrud = crud('rules', () => ({ name: 'New rule', agentId: store.data.agents[0]?.id || null, enabled: true, when: { every: 60 }, mode: 'run', title: '', prompt: '', tell: 'gates', runs: 0 }));
 
   async function route(method, url, body) {
     const p = url.pathname.replace(/\/+$/, '');
@@ -149,6 +144,20 @@ export function createApp({ dataDir } = {}) {
         store.changed();
         return { ok: true };
       }
+    }
+    if (res === 'projects' && rid && sub === 'memory' && (method === 'POST' || method === 'DELETE')) {
+      // One entry at a time on the server, so quick successive saves never overwrite each other.
+      const project = store.project(rid);
+      if (!project) throw new HttpError(404, 'No such project');
+      const kind = body.kind === 'declined' ? 'declined' : 'decisions';
+      const text = String(body.text || '').trim().slice(0, 1000);
+      if (!text) throw new HttpError(400, 'Empty memory');
+      project.memory ||= { decisions: [], declined: [] };
+      project.memory[kind] ||= [];
+      if (method === 'POST' && !project.memory[kind].some((m) => m.text === text)) project.memory[kind].push({ text, at: now(), todo: body.todo || null });
+      if (method === 'DELETE') project.memory[kind] = project.memory[kind].filter((m) => m.text !== text);
+      store.changed();
+      return project.memory;
     }
     if (res === 'projects' && rid && method === 'GET') {
       const project = store.project(rid);
@@ -241,6 +250,11 @@ export function createApp({ dataDir } = {}) {
             t.revision = t.mode === 'plan' && !t.planApproved ? 'plan' : null;
             runner.start(t);
             break;
+          case 'answer':
+            if (t.phase !== 'asking') throw new HttpError(400, 'This todo is not waiting for an answer');
+            if (!String(body.text || '').trim()) throw new HttpError(400, 'Empty answer');
+            runner.reply(t, `Answer to your question “${t.question?.text || ''}”: ${String(body.text).trim()}`);
+            break;
           case 'reopen':
             runner.move(t, t.plan && !t.planApproved ? 'confirm' : 'review');
             break;
@@ -258,7 +272,86 @@ export function createApp({ dataDir } = {}) {
       }
     }
 
-    for (const [name, c] of [['agents', agents], ['projects', projects], ['schedules', schedules]]) {
+    if (res === 'rules' && rid && method === 'POST' && sub === 'run') {
+      const r = store.data.rules.find((x) => x.id === rid);
+      if (!r) throw new HttpError(404, 'No such rule');
+      return rules.fire(r);
+    }
+    if (res === 'rules' && (method === 'POST' || method === 'PATCH') && !sub) {
+      const cur = rid ? store.data.rules.find((x) => x.id === rid) : {};
+      if (!cur) throw new HttpError(404, 'No such rule');
+      try {
+        const merged = rules.normalize({ ...cur, ...pick(body) });
+        body.nextAt = merged.nextAt;
+      } catch (e) {
+        throw new HttpError(400, e.message);
+      }
+      return rid ? rulesCrud.update(rid, body) : rulesCrud.create(body);
+    }
+    if (res === 'rules' && method === 'DELETE') return rulesCrud.remove(rid);
+
+    if (res === 'sources') {
+      const d = store.data;
+      if (method === 'POST' && !rid) {
+        const kind = ['webhook', 'github', 'github-poll'].includes(body.kind) ? body.kind : 'webhook';
+        if (kind === 'github-poll' && !/^[\w.-]+\/[\w.-]+$/.test(body.repo || '')) throw new HttpError(400, 'Give the repository as owner/name');
+        const key = kind === 'github-poll' ? null : newKey();
+        const src = { id: (body.name || kind).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'source', name: body.name || kind, kind, repo: body.repo || '', everyMinutes: Number(body.everyMinutes) || 5, createdAt: now() };
+        while (d.sources.some((x) => x.id === src.id)) src.id += '-2';
+        // Generic webhooks keep only a hash of their key; GitHub needs the secret itself to check signatures.
+        if (kind === 'webhook') src.keyHash = hashKey(key);
+        if (kind === 'github') src.secret = key;
+        d.sources.push(src);
+        store.changed();
+        if (kind === 'github-poll') rules.poll(src, true);
+        return { ...src, key, keyHash: undefined, secret: undefined, path: `/hooks/${src.id}` };
+      }
+      const src = d.sources.find((x) => x.id === rid);
+      if (!src) throw new HttpError(404, 'No such source');
+      if (method === 'POST' && sub === 'poll') {
+        await rules.poll(src, true);
+        return { ok: true, lastError: src.lastError };
+      }
+      if (method === 'DELETE') {
+        d.sources = d.sources.filter((x) => x !== src);
+        store.changed();
+        return { ok: true };
+      }
+    }
+    if (res === 'channels') {
+      const d = store.data;
+      if (method === 'POST' && rid && sub === 'test') {
+        const ch = d.channels.find((x) => x.id === rid);
+        if (!ch) throw new HttpError(404, 'No such channel');
+        await send(ch, '🔔 Crewboard test message: this channel works.').catch((e) => {
+          throw new HttpError(400, e.message);
+        });
+        return { ok: true };
+      }
+      if (method === 'POST' && !rid) {
+        if (!CHANNEL_KINDS.includes(body.kind)) throw new HttpError(400, 'Unknown channel kind');
+        if (!/^https:\/\//.test(body.url || '')) throw new HttpError(400, 'Webhook URL must start with https://');
+        const ch = { id: id('ch'), name: body.name || body.kind, kind: body.kind, url: body.url, secret: body.secret || '', enabled: true };
+        d.channels.push(ch);
+        store.changed();
+        return { ok: true, id: ch.id };
+      }
+      const ch = d.channels.find((x) => x.id === rid);
+      if (!ch) throw new HttpError(404, 'No such channel');
+      if (method === 'PATCH') {
+        if ('enabled' in body) ch.enabled = !!body.enabled;
+        if (body.name) ch.name = body.name;
+        store.changed();
+        return { ok: true };
+      }
+      if (method === 'DELETE') {
+        d.channels = d.channels.filter((x) => x !== ch);
+        store.changed();
+        return { ok: true };
+      }
+    }
+
+    for (const [name, c] of [['agents', agents], ['projects', projects]]) {
       if (res !== name) continue;
       if (method === 'POST' && !rid) {
         if (name === 'projects') {
@@ -278,17 +371,52 @@ export function createApp({ dataDir } = {}) {
         }
         return c.create(body);
       }
-      if (method === 'PATCH') {
-        if (name === 'schedules' && body.everyMinutes) body.nextAt = new Date(Date.now() + body.everyMinutes * 60000).toISOString();
-        return c.update(rid, body);
-      }
+      if (method === 'PATCH') return c.update(rid, body);
       if (method === 'DELETE') return c.remove(rid);
     }
     throw new HttpError(404, 'Not found');
   }
 
+  /** Incoming events from outside: authenticated by the source's key, so they may come through a tunnel. */
+  async function hook(req, res, sourceId) {
+    const reply = (status, obj) => (res.writeHead(status, { 'Content-Type': 'application/json' }), res.end(JSON.stringify(obj)));
+    const src = store.data.sources.find((x) => x.id === sourceId && x.kind !== 'github-poll');
+    if (req.method !== 'POST' || !src) return reply(404, { error: 'Unknown source' });
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > 1_000_000) return reply(413, { error: 'Too large' });
+      chunks.push(c);
+    }
+    const raw = Buffer.concat(chunks);
+    let body;
+    try {
+      body = JSON.parse(raw.toString('utf8') || '{}');
+    } catch {
+      return reply(400, { error: 'Body must be JSON' });
+    }
+    let ev;
+    if (src.kind === 'github') {
+      if (!verifyGitHub(src.secret, raw, req.headers['x-hub-signature-256'])) return reply(401, { error: 'Bad signature' });
+      const name = String(req.headers['x-github-event'] || 'event');
+      if (name === 'ping') return reply(200, { ok: true, pong: true });
+      ev = { ...fromGitHub(name, body), deliveryId: req.headers['x-github-delivery'] || null };
+    } else {
+      const key = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      const a = Buffer.from(hashKey(key));
+      const b = Buffer.from(src.keyHash || '');
+      if (!key || a.length !== b.length || !crypto.timingSafeEqual(a, b)) return reply(401, { error: 'Bad key' });
+      if (!body.type || !body.title) return reply(400, { error: 'An event needs at least "type" and "title"' });
+      ev = { type: String(body.type), title: String(body.title).slice(0, 200), body: String(body.body || ''), url: String(body.url || ''), key: body.key ? String(body.key) : null, deliveryId: body.id ? `${src.id}:${body.id}` : null, data: body.data || null };
+    }
+    return reply(200, rules.ingest(src, ev));
+  }
+
   async function handler(req, res) {
     const url = new URL(req.url, 'http://localhost');
+    const hookMatch = url.pathname.match(/^\/hooks\/([\w-]+)$/);
+    if (hookMatch) return hook(req, res, hookMatch[1]).catch((e) => (res.writeHead(500), res.end(JSON.stringify({ error: e.message }))));
     // DNS-rebinding guard: the API answers only to loopback host names.
     if (url.pathname.startsWith('/api/')) {
       const hostname = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
@@ -342,7 +470,7 @@ export function createApp({ dataDir } = {}) {
 
   const server = http.createServer(handler);
   server.on('close', () => {
-    clearInterval(ticker);
+    rules.close();
     store.flush();
   });
   return { server, store, runner, chief };

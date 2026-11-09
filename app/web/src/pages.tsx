@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { actions, Agent, ago, Commit, duration, FileEntry, Project, Schedule, State } from './api';
-import { Lang, useLang, useT } from './i18n';
+import { actions, Agent, ago, Commit, duration, FileEntry, Project, Rule, State } from './api';
+import { Dict, Lang, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
 
 function PageHead({ title, sub, children }: { title: string; sub: string; children?: React.ReactNode }) {
@@ -250,7 +250,7 @@ function MemoryEditor({ project }: { project: Project }) {
   const [draft, setDraft] = useState({ decisions: '', declined: '' });
   const { error, guard } = useError();
   const mem = { decisions: project.memory?.decisions || [], declined: project.memory?.declined || [] };
-  const save = (next: typeof mem) => actions.save('projects', { id: project.id, memory: next });
+
   return (
     <div>
       <p className="muted small">{t.memorySub}</p>
@@ -263,7 +263,7 @@ function MemoryEditor({ project }: { project: Project }) {
               <div key={i} className="mem-item">
                 <span className="grow">{m.text}</span>
                 {m.todo && <span className="num">#{m.todo}</span>}
-                <button className="icon-btn" title={t.delete} onClick={guard(() => save({ ...mem, [k]: mem[k].filter((_, j) => j !== i) }))}>
+                <button className="icon-btn" title={t.delete} onClick={guard(() => actions.forget(project, k, m.text))}>
                   <Icon name="x" size={13} />
                 </button>
               </div>
@@ -276,7 +276,7 @@ function MemoryEditor({ project }: { project: Project }) {
               const v = draft[k].trim();
               if (!v) return;
               guard(async () => {
-                await save({ ...mem, [k]: [...mem[k], { text: v, at: new Date().toISOString() }] });
+                await actions.remember(project, k, v);
                 setDraft((d) => ({ ...d, [k]: '' }));
               })();
             }}
@@ -386,63 +386,113 @@ export function ProjectsPage({ state }: { state: State }) {
   );
 }
 
-// ---------------- Schedules ----------------
-function ScheduleRow({ s, state }: { s: Schedule; state: State }) {
+// ---------------- Rules ----------------
+function whenText(r: Rule, state: State, t: Dict) {
+  if (r.when.cron) return `${t.cron} ${r.when.cron}`;
+  if (r.when.every) return `${t.every} ${r.when.every} ${t.minutesShort}`;
+  const src = state.sources.find((s) => s.id === r.when.source);
+  return `${t.onEvent} ${src?.name || r.when.source} · ${r.when.types?.length ? r.when.types.join(', ') : '*'}`;
+}
+
+function RuleEditor({ rule, state, onDone }: { rule: Partial<Rule>; state: State; onDone: () => void }) {
   const t = useT();
-  const lang = useLang();
-  const [v, setV] = useState(s);
+  const [r, setR] = useState<Partial<Rule>>({ mode: 'run', tell: 'gates', enabled: true, title: '', prompt: '', ...rule, when: { ...(rule.when || { every: 60 }) } });
+  const trig = r.when?.source !== undefined ? 'event' : r.when?.cron !== undefined ? 'cron' : 'interval';
+  const setTrig = (k: string) => setR({ ...r, when: k === 'event' ? { source: state.sources[0]?.id || '', types: [] } : k === 'cron' ? { cron: '0 9 * * 1-5' } : { every: 60 } });
   const { error, guard } = useError();
-  useEffect(() => setV(s), [s]);
-  const dirty = JSON.stringify(v) !== JSON.stringify(s);
   return (
     <div className="row-card">
-      <div className="row-fields">
-        <input className="strong-input" value={v.title} onChange={(e) => setV({ ...v, title: e.target.value })} />
-        <textarea rows={2} value={v.description} placeholder={t.description} onChange={(e) => setV({ ...v, description: e.target.value })} />
-        <div className="grid4">
+      <input className="strong-input" placeholder={t.name} value={r.name || ''} onChange={(e) => setR({ ...r, name: e.target.value })} />
+      <div className="grid4">
+        <label>
+          {t.trigger}
+          <select value={trig} onChange={(e) => setTrig(e.target.value)}>
+            <option value="interval">{t.interval}</option>
+            <option value="cron">{t.cron}</option>
+            <option value="event">{t.event}</option>
+          </select>
+        </label>
+        {trig === 'interval' && (
           <label>
-            {t.every}
-            <span className="inline">
-              <input type="number" min={1} value={v.everyMinutes} onChange={(e) => setV({ ...v, everyMinutes: Math.max(1, Number(e.target.value)) })} /> {t.minutes}
-            </span>
+            {t.every} ({t.minutesShort})
+            <input type="number" min={1} value={r.when?.every || 60} onChange={(e) => setR({ ...r, when: { every: Math.max(1, Number(e.target.value)) } })} />
           </label>
+        )}
+        {trig === 'cron' && (
           <label>
-            {t.agent}
-            <select value={v.agentId || ''} onChange={(e) => setV({ ...v, agentId: e.target.value })}>
-              {state.agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
+            {t.cron} (m h d M w)
+            <input className="mono" value={r.when?.cron || ''} onChange={(e) => setR({ ...r, when: { cron: e.target.value } })} />
           </label>
-          <label>
-            {t.project}
-            <select value={v.projectId || ''} onChange={(e) => setV({ ...v, projectId: e.target.value || null })}>
-              <option value="">{t.noProject}</option>
-              {state.projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={v.enabled} onChange={(e) => setV({ ...v, enabled: e.target.checked })} /> {t.enabled}
-          </label>
-        </div>
+        )}
+        {trig === 'event' && (
+          <>
+            <label>
+              {t.source}
+              <select value={r.when?.source || ''} onChange={(e) => setR({ ...r, when: { ...r.when, source: e.target.value } })}>
+                {state.sources.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {t.types}
+              <input placeholder={t.typesHint} value={(r.when?.types || []).join(', ')} onChange={(e) => setR({ ...r, when: { ...r.when, types: e.target.value.split(/[,\s]+/).filter(Boolean) } })} />
+            </label>
+          </>
+        )}
+        <label>
+          {t.agent}
+          <select value={r.agentId || ''} onChange={(e) => setR({ ...r, agentId: e.target.value })}>
+            {state.agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          {t.project}
+          <select value={r.projectId || ''} onChange={(e) => setR({ ...r, projectId: e.target.value || null })}>
+            <option value="">{t.noProject}</option>
+            {state.projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          {t.mode}
+          <select value={r.mode} onChange={(e) => setR({ ...r, mode: e.target.value as 'run' | 'plan' })}>
+            <option value="run">{t.runNow}</option>
+            <option value="plan">{t.planFirst}</option>
+          </select>
+        </label>
+        <label>
+          {t.tell}
+          <select value={r.tell} onChange={(e) => setR({ ...r, tell: e.target.value as 'gates' | 'never' })}>
+            <option value="gates">{t.tellGates}</option>
+            <option value="never">{t.tellNever}</option>
+          </select>
+        </label>
       </div>
+      <label className="col-label">
+        {t.titleTpl} <small className="muted">{trig === 'event' ? t.titleTplHint : ''}</small>
+        <input value={r.title || ''} placeholder={trig === 'event' ? '{title}' : r.name} onChange={(e) => setR({ ...r, title: e.target.value })} />
+      </label>
+      <label className="col-label">
+        {t.instructions}
+        <textarea rows={3} value={r.prompt || ''} onChange={(e) => setR({ ...r, prompt: e.target.value })} />
+      </label>
       <div className="row-foot">
-        <span className="muted small">
-          {s.enabled && s.nextAt ? `${t.next}: ${new Date(s.nextAt).toLocaleString(lang === 'zh' ? 'zh-CN' : undefined)}` : ''}
-          {s.lastAt ? ` · ${t.last}: ${ago(s.lastAt, lang)}` : ''}
-        </span>
-        <span className="grow" />
         {error && <span className="error-line">{error}</span>}
-        <button className="btn ghost" onClick={guard(() => actions.remove('schedules', s.id))}>
-          {t.delete}
+        <span className="grow" />
+        <button className="btn ghost" onClick={onDone}>
+          {t.cancel}
         </button>
-        <button className="btn primary" disabled={!dirty} onClick={guard(() => actions.save('schedules', v))}>
+        <button className="btn primary" disabled={!r.name?.trim()} onClick={guard(async () => (await actions.saveRule(r), onDone()))}>
           {t.save}
         </button>
       </div>
@@ -450,23 +500,161 @@ function ScheduleRow({ s, state }: { s: Schedule; state: State }) {
   );
 }
 
-export function SchedulesPage({ state }: { state: State }) {
+function SourcesPanel({ state }: { state: State }) {
   const t = useT();
+  const lang = useLang();
+  const [kind, setKind] = useState('github-poll');
+  const [name, setName] = useState('');
+  const [repo, setRepo] = useState('');
+  const [made, setMade] = useState<{ key: string | null; path: string } | null>(null);
+  const { error, guard } = useError();
+  const origin = state.settings.publicUrl?.replace(/\/$/, '') || location.origin;
   return (
-    <div className="page">
-      <PageHead title={t.schedules} sub={t.schedulesSub}>
-        <button
-          className="btn primary"
-          onClick={() => actions.save('schedules', { title: 'Check dependencies for security updates', description: '', everyMinutes: 1440, agentId: state.agents[0]?.id, projectId: state.projects[0]?.id || null })}
-        >
-          <Icon name="plus" size={14} /> {t.addSchedule}
+    <>
+      <h2>{t.sources}</h2>
+      <p className="muted small">{t.sourcesSub}</p>
+      <form
+        className="add-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          guard(async () => {
+            const s = await actions.addSource({ kind, name: name || (kind === 'github-poll' ? repo : kind), repo });
+            setMade({ key: s.key, path: s.path });
+            setName('');
+            setRepo('');
+          })();
+        }}
+      >
+        <select value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="github-poll">{t.srcGithubPoll}</option>
+          <option value="github">{t.srcGithub}</option>
+          <option value="webhook">{t.srcWebhook}</option>
+        </select>
+        {kind === 'github-poll' ? <input placeholder={t.repo} value={repo} onChange={(e) => setRepo(e.target.value)} /> : <input placeholder={t.name} value={name} onChange={(e) => setName(e.target.value)} />}
+        <button className="btn primary" disabled={kind === 'github-poll' ? !/^[\w.-]+\/[\w.-]+$/.test(repo) : false}>
+          <Icon name="plus" size={13} /> {t.addSource}
         </button>
-      </PageHead>
+      </form>
+      {error && <div className="error-line">{error}</div>}
+      {made?.key && (
+        <div className="row-card key-card">
+          <strong>{t.keyOnce}</strong>
+          <CopyLine text={`${origin}${made.path}`} />
+          <CopyLine text={made.key} />
+        </div>
+      )}
       <div className="rows">
-        {state.schedules.map((s) => (
-          <ScheduleRow key={s.id} s={s} state={state} />
+        {state.sources.map((s) => (
+          <div key={s.id} className="row-card row-inline">
+            <Icon name={s.kind === 'webhook' ? 'globe' : 'branch'} size={16} />
+            <div className="grow">
+              <strong>{s.name}</strong>{' '}
+              <span className="muted small mono">
+                {s.kind === 'github-poll' ? `gh · ${s.repo} · ${s.everyMinutes}m` : `/hooks/${s.id}`}
+              </span>
+              {s.kind === 'github-poll' && (
+                <div className="small muted">
+                  {t.lastPoll}: {s.lastPollAt ? ago(s.lastPollAt, lang) : '—'}
+                  {s.lastError && <span className="error-line"> · {s.lastError}</span>}
+                </div>
+              )}
+            </div>
+            <span className="label">{s.kind}</span>
+            {s.kind === 'github-poll' && (
+              <button className="btn small" onClick={guard(() => actions.pollSource(s.id))}>
+                {t.pollNow}
+              </button>
+            )}
+            <button className="icon-btn" title={t.delete} onClick={guard(() => actions.deleteSource(s.id))}>
+              <Icon name="trash" size={14} />
+            </button>
+          </div>
         ))}
       </div>
+      <h2>{t.recentEvents}</h2>
+      {state.events.length === 0 && <p className="muted small">{t.noEvents}</p>}
+      <table className="table">
+        <tbody>
+          {state.events
+            .slice(-20)
+            .reverse()
+            .map((ev) => (
+              <tr key={ev.id}>
+                <td className="muted">{ago(ev.at, lang)}</td>
+                <td>{ev.sourceName}</td>
+                <td className="mono small">{ev.type}</td>
+                <td>{ev.url ? <a href={ev.url} target="_blank" rel="noreferrer">{ev.title}</a> : ev.title}</td>
+                <td className="muted small">
+                  {ev.todoIds.length ? `${t.startedTodos} ${ev.todoIds.map((id) => '#' + (state.todos.find((x) => x.id === id)?.number ?? '?')).join(' ')}` : '—'}
+                </td>
+              </tr>
+            ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+export function SchedulesPage({ state }: { state: State }) {
+  const t = useT();
+  const lang = useLang();
+  const [editing, setEditing] = useState<Partial<Rule> | null>(null);
+  const { error, guard } = useError();
+  const paused = (r: Rule) => !!r.pausedUntil && (r.pausedUntil === 'forever' || Date.parse(r.pausedUntil) > Date.now());
+  return (
+    <div className="page">
+      <PageHead title={t.schedules} sub={t.rulesSub}>
+        <button className="btn primary" onClick={() => setEditing({ name: '', agentId: state.agents[0]?.id, projectId: state.projects[0]?.id || null })}>
+          <Icon name="plus" size={14} /> {t.addRule}
+        </button>
+      </PageHead>
+      {error && <div className="error-line">{error}</div>}
+      <div className="rows">
+        {editing && !editing.id && <RuleEditor rule={editing} state={state} onDone={() => setEditing(null)} />}
+        {state.rules.map((r) =>
+          editing?.id === r.id ? (
+            <RuleEditor key={r.id} rule={r} state={state} onDone={() => setEditing(null)} />
+          ) : (
+            <div key={r.id} className={`row-card ${!r.enabled || paused(r) ? 'dim' : ''}`}>
+              <div className="row-inline">
+                <label className="switch" title={t.enabled}>
+                  <input type="checkbox" checked={r.enabled} onChange={guard(() => actions.saveRule({ id: r.id, enabled: !r.enabled }))} />
+                </label>
+                <div className="grow">
+                  <strong>{r.name}</strong>
+                  <div className="small muted">
+                    {whenText(r, state, t)} → {state.agents.find((a) => a.id === r.agentId)?.name || '—'}
+                    {r.projectId ? ` · ${state.projects.find((p) => p.id === r.projectId)?.name || ''}` : ''}
+                  </div>
+                  <div className="tiny muted">
+                    {paused(r) ? `${t.paused}` : r.nextAt ? `${t.nextRunAt}: ${new Date(r.nextAt).toLocaleString(lang === 'zh' ? 'zh-CN' : undefined)}` : ''}
+                    {r.lastAt ? ` · ${t.last}: ${ago(r.lastAt, lang)}` : ''} · {r.runs || 0} {t.ruleRuns}
+                  </div>
+                </div>
+                <button className="btn small" onClick={guard(() => actions.runRule(r.id))}>
+                  <Icon name="play" size={12} /> {t.runRuleNow}
+                </button>
+                {paused(r) ? (
+                  <button className="btn small" onClick={guard(() => actions.saveRule({ id: r.id, pausedUntil: null, pauseReason: null } as any))}>
+                    {t.resume}
+                  </button>
+                ) : (
+                  <button className="btn small" onClick={guard(() => actions.saveRule({ id: r.id, pausedUntil: 'forever' }))}>
+                    {t.pause}
+                  </button>
+                )}
+                <button className="btn small ghost" onClick={() => setEditing(r)}>
+                  {t.edit}
+                </button>
+                <button className="icon-btn" title={t.delete} onClick={guard(() => actions.deleteRule(r.id))}>
+                  <Icon name="trash" size={14} />
+                </button>
+              </div>
+            </div>
+          ),
+        )}
+      </div>
+      <SourcesPanel state={state} />
     </div>
   );
 }
@@ -670,6 +858,67 @@ function CopyLine({ text }: { text: string }) {
   );
 }
 
+function ChannelsPanel({ state }: { state: State }) {
+  const t = useT();
+  const [form, setForm] = useState({ kind: 'feishu', name: '', url: '', secret: '' });
+  const [msg, setMsg] = useState('');
+  const { error, guard } = useError();
+  return (
+    <>
+      <h2>{t.channels}</h2>
+      <p className="muted small">{t.channelsSub}</p>
+      {state.channels.map((c) => (
+        <div key={c.id} className="setting">
+          <span className="inline-row" style={{ gap: 8 }}>
+            <input type="checkbox" checked={c.enabled} onChange={guard(() => actions.updateChannel(c.id, { enabled: !c.enabled }))} />
+            <strong>{c.name}</strong> <span className="label">{c.kind}</span>
+            {c.lastError && <span className="error-line">{c.lastError}</span>}
+          </span>
+          <span className="inline-row" style={{ gap: 6 }}>
+            <button className="btn small" onClick={guard(async () => (await actions.testChannel(c.id), setMsg('✓ ' + c.name)))}>
+              {t.test}
+            </button>
+            <button className="icon-btn" title={t.delete} onClick={guard(() => actions.deleteChannel(c.id))}>
+              <Icon name="trash" size={14} />
+            </button>
+          </span>
+        </div>
+      ))}
+      <form
+        className="channel-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          guard(async () => {
+            await actions.addChannel({ ...form, name: form.name || form.kind });
+            setForm({ kind: form.kind, name: '', url: '', secret: '' });
+          })();
+        }}
+      >
+        <select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>
+          <option value="feishu">飞书 / Lark</option>
+          <option value="dingtalk">钉钉 DingTalk</option>
+          <option value="wecom">企业微信 WeCom</option>
+          <option value="slack">Slack</option>
+          <option value="webhook">Webhook (JSON)</option>
+        </select>
+        <input placeholder={t.webhookUrl} value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} />
+        {['feishu', 'dingtalk'].includes(form.kind) && <input placeholder={t.secretOpt} value={form.secret} onChange={(e) => setForm({ ...form, secret: e.target.value })} />}
+        <button className="btn primary" disabled={!form.url.startsWith('https://')}>
+          <Icon name="plus" size={13} /> {t.addChannel}
+        </button>
+      </form>
+      {(error || msg) && <div className={error ? 'error-line' : 'muted small'}>{error || msg}</div>}
+      <label className="setting">
+        <span>
+          {t.publicUrl}
+          <small className="muted">{t.publicUrlHint}</small>
+        </span>
+        <input defaultValue={state.settings.publicUrl || ''} placeholder="https://…" onBlur={(e) => actions.settings({ publicUrl: e.target.value.trim() })} />
+      </label>
+    </>
+  );
+}
+
 export const FONT_SIZES = ['90', '100', '110', '120', '135'];
 
 export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setFont }: { state: State; theme: string; setTheme: (v: string) => void; lang: Lang; setLang: (l: Lang) => void; font: string; setFont: (v: string) => void }) {
@@ -759,6 +1008,8 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
             <input type="number" min={0} step={0.5} value={s.budgetUsd ?? 3} onChange={(e) => set({ budgetUsd: Math.max(0, Number(e.target.value)) })} /> {t.budgetUsd}
           </span>
         </div>
+
+        <ChannelsPanel state={state} />
 
         <h2>{t.runtimes}</h2>
         {state.runtimes.map((r) => (

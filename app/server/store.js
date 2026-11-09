@@ -38,7 +38,10 @@ export function defaultData() {
     todos: [],
     chief: [],
     topics: [],
-    schedules: [],
+    rules: [],
+    sources: [],
+    events: [],
+    channels: [],
     runs: [],
   };
 }
