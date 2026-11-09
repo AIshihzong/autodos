@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { startServer } from './index.js';
 import { splitRequest, labelsFor } from './chief.js';
 
+process.env.CREWBOARD_ALLOW_LOCAL_CHANNELS = '1';
 let srv;
 let base;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crewboard-test-'));
@@ -253,6 +254,9 @@ test('cron: next run times', async () => {
   const fri = nextCron('0 18 * * 5', from);
   assert.equal(fri.getDay(), 5);
   assert.throws(() => nextCron('61 * * * *', from));
+  assert.equal(nextCron('0 9 29 2 *', new Date(2026, 2, 1)).getFullYear(), 2028, 'leap day');
+  assert.equal(nextCron('0 9 * * 1-7', from).getDate(), 9, '1-7 includes every day');
+  assert.equal(nextCron('0 9 * * 0-7', from).getDate(), 9);
 });
 
 test('rules: a webhook event with the right key files a todo; the same object continues it', async () => {
@@ -271,6 +275,8 @@ test('rules: a webhook event with the right key files a todo; the same object co
   assert.equal((await (await post(src.key, { id: 'a1', type: 'alert.fired', title: 'API 500s' })).json()).duplicate, true);
   const r2 = await (await post(src.key, { id: 'a2', type: 'alert.fired', title: 'Still failing', key: 'api' })).json();
   assert.deepEqual(r2.todoIds, [t.id]);
+  assert.ok(t.messages.some((m) => m.role === 'event'), 'recorded as an outside event, not as the person');
+  assert.ok(!t.messages.some((m) => m.role === 'user'));
   // Events that don't match the rule's types are recorded but start nothing.
   assert.equal((await (await post(src.key, { id: 'a3', type: 'deploy.done', title: 'deployed' })).json()).todoIds.length, 0);
 });
@@ -294,6 +300,12 @@ test('question cards: an agent can stop to ask, and an answer resumes it', async
   assert.deepEqual(asked.question.options, ['Keep the old layout', 'Switch to the new one']);
   await call('POST', `/todos/${t.number}/action`, { action: 'answer', text: 'Switch to the new one' });
   await waitFor(async () => (await phaseOf(t.number)) === 'review', 20000);
+});
+
+test('channels: SSRF guard rejects private addresses', async () => {
+  const { isPrivateAddress } = await import('./channels.js');
+  for (const ip of ['127.0.0.1', '10.1.2.3', '192.168.0.1', '172.20.0.1', '169.254.169.254', '::1', 'fd00::1', '::ffff:127.0.0.1']) assert.equal(isPrivateAddress(ip), true, ip);
+  for (const ip of ['8.8.8.8', '2606:4700::1111']) assert.equal(isPrivateAddress(ip), false, ip);
 });
 
 test('channels: gate events are posted to a webhook channel', async () => {

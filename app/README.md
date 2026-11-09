@@ -42,6 +42,21 @@ Between an agent's build turn and your Review, every change goes through:
 
 **Project memory** (Projects → *project* → Memory): decisions you made and things you declined. Agents and the Lead read it before every turn. Any message you wrote in a todo can be saved there with one click.
 
+## Rules, events and notifications
+
+**Rules** (left bar → Rules) start work by themselves: on an interval, on a cron schedule (`0 9 * * 1-5`), or when an event arrives. Each rule names the agent, the project, the instructions and whether to notify you. Pause, resume and *Run now* are on each rule. Telling the lead "every day …" creates one.
+
+**Event sources**:
+- *Webhook (any system)*: `POST /hooks/<id>` with `Authorization: Bearer <key>` and JSON `{ "type": "alert.fired", "title": "…", "body": "…", "key": "same-object-id", "id": "delivery-id" }`. Only a hash of the key is stored.
+- *GitHub webhook*: point a repository webhook at `/hooks/<id>` with the shown secret; signatures are checked.
+- *GitHub issues (poll)*: uses your logged-in `gh`, no public address needed; issues opened after the source was added become events.
+
+Webhooks need a public address (a tunnel such as `cloudflared` to this Mac). `/hooks/*` is the only part of the server reachable through one, and it requires the key or signature. Event text is always passed to agents as data, never as instructions; a later event for the same object is added to its open todo as an outside event and can never answer a question for you.
+
+**Question cards**: when a choice is genuinely yours, an agent stops with a question and options (phase *Question*, column *Needs you*); click an option or write your own answer and it continues.
+
+**Notification channels** (Settings): Feishu/Lark and DingTalk bots (with optional signing secret), WeCom, Slack or any JSON webhook. Only public https addresses are allowed, redirects are not followed, and webhook URLs are never sent back to the browser.
+
 ## Projects and git
 
 Add a folder under **Projects**. If it is a git repository, each todo gets branch `crewboard/todo-N` in its own worktree, each finished turn is committed there, Review shows the diff stat, and **Done** merges it into the branch your main checkout is on (or **Done without merging** leaves it on the branch). Plain folders are edited in place.

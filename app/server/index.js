@@ -11,7 +11,7 @@ import { detectRuntimes } from './runtimes.js';
 import { isGitRepo, git } from './git.js';
 import { detectChecks } from './quality.js';
 import { Rules, hashKey, newKey, fromGitHub, verifyGitHub, nextRun } from './rules.js';
-import { attachChannels, send, CHANNEL_KINDS } from './channels.js';
+import { attachChannels, send, checkUrl, CHANNEL_KINDS } from './channels.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(here, '..', 'dist');
@@ -61,7 +61,8 @@ export function createApp({ dataDir } = {}) {
       rules: d.rules,
       sources: d.sources.map(({ keyHash, secret, seen, ...s }) => ({ ...s, hasKey: !!(keyHash || secret) })),
       events: d.events.slice(-100),
-      channels: (d.channels || []).map(({ secret, ...c }) => ({ ...c, url: c.url.replace(/(access_token=|hook\/|key=|services\/)[^&/]{6}[^&]*/, '$1••••'), hasSecret: !!secret })),
+      // Never send webhook URLs back: their path or query usually is the credential.
+      channels: (d.channels || []).map(({ secret, url, ...c }) => ({ ...c, url: (() => { try { return new URL(url).host; } catch { return ''; } })(), hasSecret: !!secret })),
       runs: d.runs.slice(-1000),
       runtimes: detectRuntimes(),
       dataDir: store.dir,
@@ -330,7 +331,9 @@ export function createApp({ dataDir } = {}) {
       }
       if (method === 'POST' && !rid) {
         if (!CHANNEL_KINDS.includes(body.kind)) throw new HttpError(400, 'Unknown channel kind');
-        if (!/^https:\/\//.test(body.url || '')) throw new HttpError(400, 'Webhook URL must start with https://');
+        await checkUrl(body.url || '').catch((e) => {
+          throw new HttpError(400, e.message);
+        });
         const ch = { id: id('ch'), name: body.name || body.kind, kind: body.kind, url: body.url, secret: body.secret || '', enabled: true };
         d.channels.push(ch);
         store.changed();

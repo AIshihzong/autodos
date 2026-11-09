@@ -45,7 +45,9 @@ export function runCheck(dir, command, { signal, timeoutMs = 10 * 60_000 } = {})
         process.kill(-child.pid, s);
       } catch {}
     };
+    let killing = false;
     const kill = () => {
+      killing = true;
       sig('SIGTERM');
       clearTimeout(killTimer);
       killTimer = setTimeout(() => sig('SIGKILL'), 5000);
@@ -61,7 +63,11 @@ export function runCheck(dir, command, { signal, timeoutMs = 10 * 60_000 } = {})
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      clearTimeout(killTimer);
+      // The shell exiting doesn't mean its children did: finish the job on the whole group.
+      if (killing) {
+        clearTimeout(killTimer);
+        setTimeout(() => sig('SIGKILL'), 2000).unref();
+      }
       signal?.removeEventListener('abort', onAbort);
       // A grandchild may still hold the pipes open; don't wait for it.
       child.stdout.destroy();
