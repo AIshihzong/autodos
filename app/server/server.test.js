@@ -108,6 +108,59 @@ test('dragging a running todo to Done is refused', async () => {
   await waitFor(async () => ['building'].includes(await phaseOf(t.number)));
   const r = await call('POST', `/todos/${t.number}/action`, { action: 'phase', phase: 'done' });
   assert.equal(r.status, 400);
+  // Nor can it be pushed to Review or started a second time while it runs.
+  assert.equal((await call('POST', `/todos/${t.number}/action`, { action: 'phase', phase: 'review' })).status, 400);
+  assert.equal((await call('POST', `/todos/${t.number}/action`, { action: 'start' })).status, 400);
+  assert.equal(srv.runner.running.size <= 2, true);
   await call('POST', `/todos/${t.number}/action`, { action: 'stop' });
   assert.equal(await phaseOf(t.number), 'todo');
+});
+
+test('API refuses unexpected Host headers (DNS rebinding)', async () => {
+  const http = await import('node:http');
+  const status = await new Promise((ok) =>
+    http.get({ host: '127.0.0.1', port: srv.port, path: '/api/state', headers: { Host: 'attacker.example' } }, (r) => (r.resume(), ok(r.statusCode))),
+  );
+  assert.equal(status, 403);
+});
+
+test("Done never aborts a merge the person already has in progress", async () => {
+  const repo = path.join(tmp, 'repo2');
+  fs.mkdirSync(repo);
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: repo, stdio: 'pipe' }).toString().trim();
+  g('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'f.txt'), 'base\n');
+  g('add', '.');
+  g('commit', '-qm', 'init');
+  const { body: project } = await call('POST', '/projects', { path: repo });
+  const { body: t } = await call('POST', '/todos', { title: 'Touch g', projectId: project.id, start: true });
+  await waitFor(async () => (await phaseOf(t.number)) === 'review');
+  // The person starts their own conflicting merge in the main checkout.
+  g('checkout', '-qb', 'side');
+  fs.writeFileSync(path.join(repo, 'f.txt'), 'side\n');
+  g('commit', '-qam', 'side');
+  g('checkout', '-q', 'main');
+  fs.writeFileSync(path.join(repo, 'f.txt'), 'main\n');
+  g('commit', '-qam', 'main');
+  try {
+    g('merge', 'side');
+  } catch {}
+  assert.ok(fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD')));
+  const r = await call('POST', `/todos/${t.number}/action`, { action: 'done' });
+  assert.equal(r.status, 400);
+  assert.ok(fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD')), "the person's merge is left alone");
+  assert.equal(await phaseOf(t.number), 'review');
+});
+
+test('a todo with unmerged worktree changes is not silently marked done outside Review', async () => {
+  const { body: project } = (await call('GET', '/state')).body.projects.find((p) => p.path.endsWith('repo')) ? { body: (await call('GET', '/state')).body.projects.find((p) => p.path.endsWith('repo')) } : {};
+  const { body: t } = await call('POST', '/todos', { title: 'Stop me', projectId: project.id, start: true });
+  await waitFor(async () => (await call('GET', `/todos/${t.number}`)).body.worktree);
+  await call('POST', `/todos/${t.number}/action`, { action: 'stop' });
+  await waitFor(async () => !srv.runner.running.has(t.id));
+  const r = await call('POST', `/todos/${t.number}/action`, { action: 'phase', phase: 'done' });
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /Review/);
+  const r2 = await call('POST', `/todos/${t.number}/action`, { action: 'done', merge: false });
+  assert.equal(r2.status, 200);
 });

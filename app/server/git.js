@@ -53,12 +53,21 @@ export async function diffStat(repo, branch) {
   }
 }
 
-/** Merge the todo branch into whatever the main checkout has checked out. */
+const mergeInProgress = (repo) =>
+  git(repo, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).then(
+    () => true,
+    () => false,
+  );
+
+/** Merge the todo branch into whatever the main checkout has checked out. Never touches a merge it did not start. */
 export async function mergeBranch(repo, branch, message) {
+  if (await mergeInProgress(repo)) throw new Error('The project already has a merge in progress. Finish or abort it first.');
   try {
     await git(repo, ['-c', 'user.name=Crewboard', '-c', 'user.email=crewboard@localhost', 'merge', '--no-ff', '-m', message, branch]);
   } catch (e) {
-    await git(repo, ['merge', '--abort']).catch(() => {});
+    // Abort only a merge that is ours: MERGE_HEAD must point at the todo branch we just tried to merge.
+    const [head, ours] = await Promise.all([git(repo, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => ''), git(repo, ['rev-parse', branch]).catch(() => '-')]);
+    if (head && head === ours) await git(repo, ['merge', '--abort']).catch(() => {});
     throw e;
   }
 }

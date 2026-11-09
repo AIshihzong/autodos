@@ -182,22 +182,19 @@ export function createApp({ dataDir } = {}) {
             runner.stop(t);
             break;
           case 'retry':
+            if (runner.busy(t)) throw new HttpError(400, 'This todo is already queued or running');
             t.revision = t.mode === 'plan' && !t.planApproved ? 'plan' : null;
             runner.start(t);
             break;
           case 'reopen':
-            runner.setPhase(t, t.plan && !t.planApproved ? 'confirm' : 'review');
-            store.changed();
+            runner.move(t, t.plan && !t.planApproved ? 'confirm' : 'review');
             break;
           case 'phase': // board drag between columns
             if (!PHASES.includes(body.phase)) throw new HttpError(400, 'Unknown phase');
             if (body.phase === 'done') await runner.complete(t, { merge: body.merge !== false });
             else if (body.phase === 'queued') runner.start(t);
             else if (body.phase === 'todo') runner.stop(t);
-            else {
-              runner.setPhase(t, body.phase);
-              store.changed();
-            }
+            else runner.move(t, body.phase);
             break;
           default:
             throw new HttpError(400, 'Unknown action');
@@ -226,6 +223,14 @@ export function createApp({ dataDir } = {}) {
 
   async function handler(req, res) {
     const url = new URL(req.url, 'http://localhost');
+    // DNS-rebinding guard: the API answers only to loopback host names.
+    if (url.pathname.startsWith('/api/')) {
+      const hostname = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+      if (!['localhost', '127.0.0.1', '::1'].includes(hostname)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'Unexpected Host header' }));
+      }
+    }
     if (url.pathname === '/api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       res.write('event: state\ndata: {}\n\n');

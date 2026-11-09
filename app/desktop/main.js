@@ -53,9 +53,19 @@ async function createWindow() {
   });
   win.on('focus', () => app.dock?.setBadge(''));
   // Links to other sites open in the default browser, never inside the app.
-  win.webContents.setWindowOpenHandler(({ url }) => (shell.openExternal(url), { action: 'deny' }));
+  const appOrigin = `http://127.0.0.1:${server.port}`;
+  const openOutside = (url) => {
+    try {
+      if (['http:', 'https:'].includes(new URL(url).protocol)) shell.openExternal(url);
+    } catch {}
+  };
+  win.webContents.setWindowOpenHandler(({ url }) => (openOutside(url), { action: 'deny' }));
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith(`http://127.0.0.1:${server.port}`)) (e.preventDefault(), shell.openExternal(url));
+    let origin = '';
+    try {
+      origin = new URL(url).origin;
+    } catch {}
+    if (origin !== appOrigin) (e.preventDefault(), openOutside(url));
   });
   await win.loadURL(`http://127.0.0.1:${server.port}/`);
   // Self-check used by `npm run check:desktop`: save a screenshot and quit.

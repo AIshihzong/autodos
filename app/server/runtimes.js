@@ -64,6 +64,7 @@ export function resolveRuntime(name) {
 
 function spawnLines(bin, args, { cwd, signal, onLine, onStderr }) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('Stopped'));
     const child = spawn(bin, args, { cwd, env: childEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
     let buf = '';
     let err = '';
@@ -148,22 +149,26 @@ function toolHint(input = {}) {
 
 const codex = {
   async run({ prompt, cwd, kind, model, signal, onText }) {
-    const out = path.join(os.tmpdir(), `crewboard-codex-${process.pid}-${Date.now()}.txt`);
+    // A private temp folder per run, so parallel runs never share an output file.
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crewboard-codex-'));
+    const out = path.join(tmp, 'last-message.txt');
     const args = ['exec', '--skip-git-repo-check', '--output-last-message', out];
     if (kind === 'plan' || kind === 'chief') args.push('--sandbox', 'read-only');
-    else args.push('--full-auto');
+    // `codex exec` never stops to ask; workspace-write lets it edit the todo's folder. (--full-auto was removed in newer Codex.)
+    else args.push('--sandbox', 'workspace-write');
     if (model) args.push('-m', model);
     args.push(prompt);
-    await spawnLines(detectRuntimes().find((r) => r.id === 'codex').path, args, {
-      cwd,
-      signal,
-      onLine: (line) => onText?.(line + '\n'),
-    });
     let text = '';
     try {
-      text = fs.readFileSync(out, 'utf8').trim();
-      fs.unlinkSync(out);
-    } catch {}
+      await spawnLines(detectRuntimes().find((r) => r.id === 'codex').path, args, {
+        cwd,
+        signal,
+        onLine: (line) => onText?.(line + '\n'),
+      });
+      text = fs.existsSync(out) ? fs.readFileSync(out, 'utf8').trim() : '';
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
     return { text, sessionId: null, usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 } };
   },
 };

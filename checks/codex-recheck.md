@@ -1,0 +1,18 @@
+按当前代码静态核对，10 条发现中 **5 条已修复、4 条部分修复、1 条已修复但另有新竞态**；以下逐条说明。未修改文件，也未运行会写入测试目录的测试。
+
+1. **已修复**：手动拖动运行中的任务会被 `busy()` 拒绝；Done 也检查活动 turn，停止后仍须等 turn 退出。[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:43)、[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:90)、[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:99)
+2. **已修复**：重复启动被拒绝，`pump()` 跳过仍在运行的同一任务，收尾只删除自己的控制器。[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:48)、[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:136)、[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:213)
+3. **部分修复**：`worktree add` 报错现在会使任务失败；但 `ensureWorktree()` 对非 Git 目录返回 `null` 时，启用工作树的任务仍回退到项目目录。[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:224)、[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:230)、[git.js](/Users/chenshizhong/projects/todos/app/server/git.js:27)
+4. **部分修复**：已有 `MERGE_HEAD` 会在合并前被拒绝；但检查与执行合并之间若用户开始另一场合并，本次命令失败后的清理仍可能撤销用户的合并。[git.js](/Users/chenshizhong/projects/todos/app/server/git.js:63)、[git.js](/Users/chenshizhong/projects/todos/app/server/git.js:68)
+5. **部分修复**：取消后不会在收尾末尾改回 Review，已取消的 signal 也不会启动 CLI；但若取消发生在 `commitAll()` 中，提交及随后的 `diffStat()` 仍会继续执行，之后才检查取消。[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:194)、[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:199)、[runtimes.js](/Users/chenshizhong/projects/todos/app/server/runtimes.js:65)
+6. **部分修复**：排队任务不能 Done，非 Review 任务也不会合并旧分支；但非 Review 的空闲任务仍可被标为 Done，未满足“只接受 Review”的条件。[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:99)、[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:103)、[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:126)
+7. **已修复（针对所述 DNS rebinding 路径）**：API 拒绝非回环主机名的 Host；恶意域名即使重绑定到回环地址也无法以该域名访问 API。[index.js](/Users/chenshizhong/projects/todos/app/server/index.js:224)
+8. **已修复**：每次 Codex 运行使用独立临时目录，并在 `finally` 删除。[runtimes.js](/Users/chenshizhong/projects/todos/app/server/runtimes.js:150)、[runtimes.js](/Users/chenshizhong/projects/todos/app/server/runtimes.js:169)
+9. **已修复**：站内导航比较解析后的完整 origin，外部打开仅接受 HTTP(S)。[main.js](/Users/chenshizhong/projects/todos/app/desktop/main.js:56)、[main.js](/Users/chenshizhong/projects/todos/app/desktop/main.js:63)
+10. **已修复**：新快照中的任务对象会触发实时文本同步，断线重连后的同阶段快照可更新显示。[api.ts](/Users/chenshizhong/projects/todos/app/web/src/api.ts:102)
+
+**修复引入的新缺陷：**
+
+- **停止后的回复可能滞留。** 用户点 Stop 后、旧 turn 退出前发送消息：`reply()` 因任务仍 `busy` 而不自动排队；旧 turn 退出时 `pump()` 只处理 `queued`，消息停留在 `todo` 的 pending 列表。[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:66)、[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:78)、[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:133)
+- **默认 Done 可完成却不合并。** 停止一个已有工作树的任务后，将它拖到 Done：默认 `merge: true`，但新条件因阶段是 `todo` 跳过合并，仍设为 `done`；改动留在分支。[index.js](/Users/chenshizhong/projects/todos/app/server/index.js:192)、[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:103)、[runner.js](/Users/chenshizhong/projects/todos/app/server/runner.js:126)
+- **旧快照可能回退实时输出。** 一次 `/state` 请求取得旧内容后、响应处理前收到 SSE delta，画面先显示新文本；随后快照替换任务对象，新加的同步 effect 把文本重置为旧内容，直到下一条 delta。[api.ts](/Users/chenshizhong/projects/todos/app/web/src/api.ts:50)、[api.ts](/Users/chenshizhong/projects/todos/app/web/src/api.ts:72)、[api.ts](/Users/chenshizhong/projects/todos/app/web/src/api.ts:105)

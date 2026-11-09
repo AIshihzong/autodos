@@ -16,7 +16,10 @@ export class Runner extends EventEmitter {
     this.running = new Map(); // todoId -> AbortController
     // Anything that was mid-run when the app quit goes back to the queue.
     store.update((d) => {
-      for (const t of d.todos) if (ACTIVE.has(t.phase)) t.phase = 'queued';
+      for (const t of d.todos) {
+        if (ACTIVE.has(t.phase)) t.phase = 'queued';
+        delete t.completing;
+      }
     });
     setImmediate(() => this.pump());
   }
@@ -37,7 +40,13 @@ export class Runner extends EventEmitter {
 
   // ---------- user actions ----------
 
+  /** True while an agent turn for this todo is in flight (including one that is still shutting down). */
+  busy(t) {
+    return this.running.has(t.id) || t.phase === 'queued' || !!t.completing;
+  }
+
   start(t, mode) {
+    if (this.busy(t)) throw new Error('This todo is already queued or running');
     if (mode) t.mode = mode;
     t.error = null;
     this.setPhase(t, 'queued');
@@ -46,7 +55,7 @@ export class Runner extends EventEmitter {
   }
 
   confirm(t) {
-    if (t.phase !== 'confirm') throw new Error('Only a todo waiting at Confirm can be confirmed');
+    if (t.phase !== 'confirm' || this.busy(t)) throw new Error('Only a todo waiting at Confirm can be confirmed');
     t.planApproved = true;
     this.setPhase(t, 'queued');
     this.store.changed();
@@ -56,11 +65,11 @@ export class Runner extends EventEmitter {
   /** A message from the person. At a gate it triggers a revision turn; otherwise it waits for the next turn. */
   reply(t, text) {
     this.addMessage(t, 'user', text, { pending: true });
-    if (t.phase === 'confirm' || t.phase === 'review' || t.phase === 'failed') {
+    if (!this.busy(t) && (t.phase === 'confirm' || t.phase === 'review' || t.phase === 'failed')) {
       t.revision = t.phase === 'confirm' ? 'plan' : 'build';
       this.setPhase(t, 'queued');
       this.pump();
-    } else if (t.phase === 'todo' && this.store.data.settings.autoStart) {
+    } else if (!this.busy(t) && t.phase === 'todo' && this.store.data.settings.autoStart) {
       this.start(t);
     }
     this.store.changed();
@@ -78,10 +87,24 @@ export class Runner extends EventEmitter {
     this.store.changed();
   }
 
+  /** Manual phase change from the board. Only resting phases can be set by hand. */
+  move(t, phase) {
+    if (this.busy(t)) throw new Error("A todo that is queued or running can't be moved; stop it first");
+    if (!['todo', 'confirm', 'review', 'failed', 'closed'].includes(phase)) throw new Error(`Can't move a todo to ${phase} by hand`);
+    if (phase === 'confirm' && !t.plan) throw new Error('This todo has no plan to confirm');
+    this.setPhase(t, phase);
+    this.store.changed();
+  }
+
   async complete(t, { merge = true } = {}) {
-    if (ACTIVE.has(t.phase)) throw new Error("A todo that is still running can't be marked done");
+    if (this.busy(t)) throw new Error("A todo that is queued or running can't be marked done; stop it first");
     const project = this.store.project(t.projectId);
-    if (merge && t.worktree && project) {
+    // Only a todo whose latest turn finished and is waiting at Review has a change set worth merging.
+    const willMerge = merge && t.worktree && project;
+    // Merging is only safe once the latest turn finished and its result waits at Review.
+    if (willMerge && t.phase !== 'review') throw new Error('Only a todo at Review can be merged. Run it to Review first, or choose Done without merging.');
+    t.completing = true;
+    if (willMerge) {
       try {
         await commitAll(t.worktree, `#${t.number} ${t.title}`);
         await mergeBranch(project.path, t.branch, `Merge #${t.number}: ${t.title}`);
@@ -93,10 +116,13 @@ export class Runner extends EventEmitter {
         this.setPhase(t, 'review');
         this.store.changed();
         throw new Error('Merge failed: ' + e.message);
+      } finally {
+        t.completing = false;
       }
     } else if (!merge) {
       this.addMessage(t, 'system', 'Marked done without merging. The changes stay on their branch.');
     }
+    t.completing = false;
     this.setPhase(t, 'done');
     this.store.changed();
   }
@@ -109,6 +135,7 @@ export class Runner extends EventEmitter {
     const queued = d.todos.filter((t) => t.phase === 'queued').sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
     for (const t of queued) {
       if (this.running.size >= limit) break;
+      if (this.running.has(t.id)) continue; // previous turn still shutting down
       this.#turn(t);
     }
   }
@@ -129,8 +156,12 @@ export class Runner extends EventEmitter {
     const pending = t.messages.filter((m) => m.pending);
     pending.forEach((m) => delete m.pending);
 
+    const stopped = () => {
+      if (ctrl.signal.aborted) throw new Error('Stopped');
+    };
     try {
       const cwd = await this.#workdir(t);
+      stopped();
       const prompt = this.#prompt(t, agent, kind, pending, runtimeId);
       const res = await runtimes[runtimeId].run({
         prompt,
@@ -146,6 +177,7 @@ export class Runner extends EventEmitter {
           this.emit('delta', t.id, chunk);
         },
       });
+      stopped();
       t.sessionId = res.sessionId || t.sessionId;
       t.live = '';
       this.#recordRun(t, agent, runtimeId, kind, started, res.usage, true);
@@ -158,11 +190,13 @@ export class Runner extends EventEmitter {
         t.revision = null;
         this.addMessage(t, 'agent', res.text || '(no summary)', { agentId: agent?.id, durationMs: Date.now() - started });
         const project = this.store.project(t.projectId);
+        stopped();
         if (t.worktree && project) {
           // Commit each finished turn on the todo's branch so Review shows the real change set.
           await commitAll(t.worktree, `#${t.number} ${t.title}`).catch(() => {});
           t.diffStat = await diffStat(project.path, t.branch).catch(() => '');
         }
+        stopped();
         this.setPhase(t, 'review');
       }
     } catch (e) {
@@ -177,7 +211,9 @@ export class Runner extends EventEmitter {
         this.setPhase(t, 'failed');
       }
     } finally {
-      this.running.delete(t.id);
+      if (this.running.get(t.id) === ctrl) this.running.delete(t.id);
+      // A reply sent while a stopped turn was still shutting down: run it now that the todo is free.
+      if (t.phase === 'todo' && t.messages.some((m) => m.pending) && d.settings.autoStart) this.setPhase(t, 'queued');
       this.store.changed();
       this.pump();
     }
@@ -189,9 +225,9 @@ export class Runner extends EventEmitter {
     if (project && fs.existsSync(project.path)) {
       if (d.settings.useWorktrees) {
         if (t.worktree && fs.existsSync(t.worktree)) return t.worktree;
+        // A failure here stops the todo: falling back to the main checkout would let parallel todos collide there.
         const wt = await ensureWorktree(project.path, path.join(this.store.dir, 'worktrees', project.id), t.number).catch((e) => {
-          this.addMessage(t, 'system', `Could not create a worktree, running in the project folder instead. ${e.message}`);
-          return null;
+          throw new Error(`Could not create a worktree for this todo: ${e.message}. Fix it, or turn off worktrees in Settings to edit the project folder directly.`);
         });
         if (wt) {
           t.worktree = wt.dir;

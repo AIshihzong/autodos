@@ -49,6 +49,11 @@ async function refresh() {
   }
   refreshing = api<State>('GET', '/state')
     .then((s) => {
+      // A snapshot can be older than live text already streamed in; keep the longer live output.
+      for (const t of s.todos) {
+        const old = state?.todos.find((x) => x.id === t.id);
+        if (old && old.phase === t.phase && old.live && old.live.length > (t.live || '').length && old.live.startsWith(t.live || '')) t.live = old.live;
+      }
       state = s;
       emit();
     })
@@ -101,8 +106,9 @@ export function useOnline() {
 /** Live output of a running todo, updated on every streamed chunk. */
 export function useLive(todo: Todo | undefined) {
   const [text, setText] = useState(todo?.live || '');
+  // Resync from every new snapshot too (e.g. after a reconnect), not just when the todo changes.
+  useEffect(() => setText(todo?.live || ''), [todo]);
   useEffect(() => {
-    setText(todo?.live || '');
     if (!todo) return;
     const l = (id: string) => id === todo.id && setText(state?.todos.find((x) => x.id === id)?.live || '');
     liveListeners.add(l);

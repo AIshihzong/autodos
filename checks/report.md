@@ -31,3 +31,6 @@ Own name (Crewboard), own icon and icon set, teal accent instead of blue, own co
 - Codex runs are not resumed between turns; the conversation is passed in the prompt instead.
 - Merge conflicts on Done abort the merge and keep the todo in Review with the error; there is no automatic conflict resolution turn.
 - The desktop app is unsigned; `npm run dist:mac` builds a .dmg that macOS will warn about until it is signed.
+
+## Cross-review by Codex (2026-11-09)
+Codex CLI (read-only) reviewed the code: `checks/codex-review.md` (10 findings: 4 high, 5 medium, 1 low). All 10 were verified and fixed, plus one more found while setting up the review (newer Codex removed `--full-auto`, so Codex-run todos would have failed). Codex then rechecked the fixes (`checks/codex-recheck.md`) and raised 3 follow-up issues and 3 partial fixes; those were fixed too, except one by design: a project folder that is not a git repository is edited in place (there is nothing to make a worktree from). Test suite grew from 6 to 9 end-to-end tests, all passing.
