@@ -32,7 +32,13 @@ export class Runner extends EventEmitter {
     });
     store.update((d) => {
       for (const t of d.todos) {
-        if (ACTIVE.has(t.phase)) t.phase = 'queued';
+        if (ACTIVE.has(t.phase) && t.remoteJob) {
+          // That machine may still be running it; dispatching again could race on the branch.
+          t.phase = 'failed';
+          t.error = `Crewboard restarted while ${t.remoteJob} was running this turn. Its result may still arrive on ${t.branch}; Retry continues from whatever is on the branch.`;
+          t.messages.push({ id: id('m'), role: 'system', text: t.error, at: now(), error: true });
+          delete t.remoteJob;
+        } else if (ACTIVE.has(t.phase)) t.phase = 'queued';
         delete t.completing;
       }
     });
@@ -184,32 +190,49 @@ export class Runner extends EventEmitter {
   async #mergeOne(t) {
     const s = this.store.data.settings;
     const project = this.store.project(t.projectId);
+    if (project && t.mergeLanded) return this.#finishMerge(t, project, t.mergeLanded); // landed before a restart
     if (!project || !t.worktree || !fs.existsSync(t.worktree)) return this.#mergeBack(t, 'The todo has no worktree to merge');
     const who = ['-c', 'user.name=Crewboard', '-c', 'user.email=crewboard@localhost'];
     await commitAll(t.worktree, `#${t.number} ${t.title}`);
     const base = await git(project.path, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    // 1. Bring the latest base into the todo branch, in the todo's own worktree.
-    try {
-      await git(t.worktree, [...who, 'merge', '--no-edit', base]);
-    } catch (e) {
-      await git(t.worktree, ['merge', '--abort']).catch(() => {});
-      return this.#mergeBack(t, `It conflicts with the latest ${base}`, { conflict: true, base });
-    }
-    // 2. Re-run the project checks on the combined code.
     const commands = (project.checks || []).filter(Boolean);
-    if (s.verify !== false && commands.length) {
-      t.stage = 'verifying';
-      this.store.changed();
-      const results = await runChecks(t.worktree, commands, {});
-      t.stage = null;
-      t.checks = { results, passed: results.every((r) => r.ok), fixes: 0, at: now(), onBase: base };
-      if (!t.checks.passed) return this.#mergeBack(t, `Checks fail on top of the latest ${base}: ${results.filter((r) => !r.ok).map((r) => r.command).join(', ')}`);
+    const stillQueued = () => t.phase === 'merging'; // stop/close while merging cancels the merge
+    // Repeat if the base moves while we check, so what lands is always what was checked.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (!stillQueued()) return;
+      const baseSha = await git(project.path, ['rev-parse', 'HEAD']);
+      // 1. Bring the latest base into the todo branch, in the todo's own worktree.
+      try {
+        await git(t.worktree, [...who, 'merge', '--no-edit', baseSha]);
+      } catch (e) {
+        await git(t.worktree, ['merge', '--abort']).catch(() => {});
+        return this.#mergeBack(t, `It conflicts with the latest ${base}`, { conflict: true, base });
+      }
+      // 2. Re-run the project checks on the combined code.
+      if (s.verify !== false && commands.length) {
+        t.stage = 'verifying';
+        this.store.changed();
+        const results = await runChecks(t.worktree, commands, {});
+        t.stage = null;
+        t.checks = { results, passed: results.every((r) => r.ok), fixes: 0, at: now(), onBase: baseSha };
+        if (!t.checks.passed) return this.#mergeBack(t, `Checks fail on top of the latest ${base}: ${results.filter((r) => !r.ok).map((r) => r.command).join(', ')}`);
+      }
+      if (!stillQueued()) return;
+      if ((await git(project.path, ['rev-parse', 'HEAD'])) !== baseSha) continue; // base moved: re-merge and re-check
+      // 3. Land it: a fast clean merge of exactly what was checked.
+      await mergeBranch(project.path, t.branch, `Merge #${t.number}: ${t.title}`);
+      t.mergeLanded = base;
+      this.store.flush(); // remember it landed before cleaning up, in case we stop right here
+      this.addMessage(t, 'system', `Merged ${t.branch} into ${base}${commands.length && s.verify !== false ? ' after the checks passed on the latest code' : ''}.`);
+      return this.#finishMerge(t, project, base);
     }
-    // 3. Land it. After step 1 this is a clean merge unless the base moved in the meantime.
-    await mergeBranch(project.path, t.branch, `Merge #${t.number}: ${t.title}`);
-    this.addMessage(t, 'system', `Merged ${t.branch} into ${base}${commands.length && s.verify !== false ? ' after the checks passed on the latest code' : ''}.`);
-    await removeWorktree(project.path, t.worktree, t.branch, true);
+    return this.#mergeBack(t, `${base} kept moving while the checks ran; try Done again`);
+  }
+
+  async #finishMerge(t, project, base) {
+    if (t.worktree) await removeWorktree(project.path, t.worktree, t.branch, true);
     t.worktree = null;
+    delete t.mergeLanded;
     this.setPhase(t, 'done');
     this.store.changed();
   }
@@ -380,12 +403,22 @@ export class Runner extends EventEmitter {
     if (!repo) throw new Error(`Remote machines need a shared git remote: add one to ${project.path} as "origin".`);
     const base = await git(project.path, ['rev-parse', '--abbrev-ref', 'HEAD']);
     await commitAll(t.worktree, `#${t.number} ${t.title}`).catch(() => {});
-    // The local worktree is the source of truth for the branch between turns.
-    await git(t.worktree, ['push', '--force', 'origin', `HEAD:refs/heads/${t.branch}`]);
+    // If the remote branch has commits we don't (a worker finished after we lost track of it), take them first.
+    const remoteSha = (await git(t.worktree, ['ls-remote', 'origin', `refs/heads/${t.branch}`]).catch(() => '')).split(/\s+/)[0] || '';
+    if (remoteSha) {
+      await git(t.worktree, ['fetch', 'origin', t.branch]);
+      const behind = await git(t.worktree, ['merge-base', '--is-ancestor', remoteSha, 'HEAD']).then(() => false, () => true);
+      if (behind) await git(t.worktree, ['-c', 'user.name=Crewboard', '-c', 'user.email=crewboard@localhost', 'merge', '--no-edit', remoteSha]);
+    }
+    // Lease: only replace the remote branch if it is still what we just looked at.
+    await git(t.worktree, ['push', `--force-with-lease=refs/heads/${t.branch}:${remoteSha}`, 'origin', `HEAD:refs/heads/${t.branch}`]);
+    const pushedSha = await git(t.worktree, ['rev-parse', 'HEAD']);
     const sameMachineSession = t.sessionMachine === machine ? t.sessionId : null;
+    t.remoteJob = machine;
+    this.store.flush();
     const res = await this.workers.run(
       machine,
-      { todo: t.number, title: t.title, runtimeId, kind, prompt, model: model || '', sessionId: fresh ? null : sameMachineSession, repo, branch: t.branch, base, settings: { claudePermissionMode: this.store.data.settings.claudePermissionMode } },
+      { todo: t.number, title: t.title, runtimeId, kind, prompt, model: model || '', sessionId: fresh ? null : sameMachineSession, repo, branch: t.branch, base, startSha: pushedSha, settings: { claudePermissionMode: this.store.data.settings.claudePermissionMode } },
       {
         signal: ctrl.signal,
         onText: (chunk) => {
@@ -393,9 +426,10 @@ export class Runner extends EventEmitter {
           this.emit('delta', t.id, chunk);
         },
       },
-    );
+    ).finally(() => delete t.remoteJob);
     await git(t.worktree, ['fetch', 'origin', t.branch]);
-    await git(t.worktree, ['reset', '--hard', `origin/${t.branch}`]);
+    // The worker built on top of what we pushed, so this is a fast-forward; never discard local work.
+    await git(t.worktree, ['merge', '--ff-only', `origin/${t.branch}`]);
     if (!fresh) t.sessionMachine = machine;
     return res;
   }
@@ -461,6 +495,7 @@ export class Runner extends EventEmitter {
     const verify = async (maxFixes) => {
       stage('verifying');
       let results = await runChecks(cwd, commands, { signal: ctrl.signal });
+      t.checkLog = [...(t.checkLog || []), { at: now(), firstTry: results.every((r) => r.ok) }].slice(-50);
       let fixes = 0;
       while (results.some((r) => !r.ok) && fixes < maxFixes) {
         fixes++;

@@ -32,7 +32,7 @@ export class Workers {
   full(workerId) {
     const w = this.get(workerId);
     if (!w) return false;
-    return [...this.jobs.values()].filter((j) => j.workerId === workerId).length >= (Number(w.capacity) || 2);
+    return [...this.jobs.values()].filter((j) => j.workerId === workerId && !j.settled).length >= (Number(w.capacity) || 2);
   }
 
   auth(header) {
@@ -52,11 +52,12 @@ export class Workers {
       this.jobs.set(rec.job.id, rec);
       const stop = () => {
         rec.cancel = true;
-        // Not picked up yet: nothing runs remotely, drop it right away.
-        if (rec.status === 'queued') {
-          this.jobs.delete(rec.job.id);
-          reject(new Error('Stopped'));
-        }
+        rec.settled = true;
+        // Not picked up yet: drop it. Running: the caller stops waiting now; the worker learns
+        // about the cancel on its next progress call and must not push.
+        if (rec.status === 'queued') this.jobs.delete(rec.job.id);
+        else setTimeout(() => this.jobs.delete(rec.job.id), 10 * 60_000).unref();
+        reject(new Error('Stopped'));
       };
       if (signal?.aborted) return stop();
       signal?.addEventListener('abort', stop, { once: true });
@@ -112,6 +113,8 @@ export class Workers {
     if (!rec || rec.workerId !== worker.id) return { ok: false };
     this.jobs.delete(jobId);
     worker.lastSeen = now();
+    if (rec.settled) return { ok: true };
+    rec.settled = true;
     if (rec.cancel) rec.reject(new Error('Stopped'));
     else if (result.ok) rec.resolve({ text: String(result.text || ''), sessionId: result.sessionId || null, usage: result.usage || null });
     else rec.reject(new Error(`On ${worker.name}: ${String(result.error || 'the run failed').slice(0, 2000)}`));

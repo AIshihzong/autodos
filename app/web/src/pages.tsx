@@ -28,15 +28,18 @@ function useError() {
   return { error, guard };
 }
 
-function RuntimeSelect({ value, state, onChange, global = false }: { value: string; state: State; onChange: (v: string) => void; global?: boolean }) {
+function RuntimeSelect({ value, state, onChange, global = false, machine = '' }: { value: string; state: State; onChange: (v: string) => void; global?: boolean; machine?: string }) {
   const t = useT();
+  const remote = machine ? state.workers.find((w) => w.id === machine) : null;
+  // On another machine, what counts is what that machine reported, not what this Mac has.
+  const available = (id: string) => (remote ? !remote.runtimes || remote.runtimes.includes(id) : !!state.runtimes.find((r) => r.id === id)?.available);
   return (
     <select value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="auto">{global ? t.autoBest : t.auto}</option>
       {state.runtimes.map((r) => (
-        <option key={r.id} value={r.id} disabled={!r.available}>
+        <option key={r.id} value={r.id} disabled={!available(r.id)}>
           {r.name}
-          {r.available ? '' : ` (${t.notInstalled})`}
+          {available(r.id) ? '' : ` (${t.notInstalled})`}
         </option>
       ))}
     </select>
@@ -64,7 +67,7 @@ function AgentRow({ agent, state }: { agent: Agent; state: State }) {
           <div className="grid2">
             <label>
               {t.runtime}
-              <RuntimeSelect value={a.runtime} state={state} onChange={(v) => setA({ ...a, runtime: v })} />
+              <RuntimeSelect value={a.runtime} state={state} machine={a.machine} onChange={(v) => setA({ ...a, runtime: v })} />
             </label>
             <label>
               {t.model}

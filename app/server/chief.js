@@ -125,6 +125,7 @@ export class Chief {
     const cn = zh(text);
     const say = (msg, extra = {}) => this.say(msg, { ...extra, topicId });
 
+    if (/^(weekly )?retro(spective)?\b|^(周回顾|每周回顾|回顾|复盘)/i.test(text.trim())) return say(await this.#retro(cn));
     // "Run X every day" becomes a schedule (and a first run now).
     const every = parseEvery(text);
     if (every) {

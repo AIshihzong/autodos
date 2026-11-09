@@ -8,12 +8,15 @@
 // Needs: git with access to the project's remote, and the agent CLIs (claude, codex) logged in.
 import fs from 'node:fs';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runtimes, resolveRuntime, detectRuntimes } from '../server/runtimes.js';
 import { git, commitAll } from '../server/git.js';
 
-const safe = (s) => String(s).replace(/[^\w.-]+/g, '_').slice(0, 120);
+const safe = (s) => String(s).replace(/[^\w.-]+/g, '_').slice(0, 60);
+// One folder per exact repository URL: a hash keeps similar-looking URLs apart.
+const repoKey = (url) => `${safe(url.split('/').slice(-1)[0] || 'repo')}-${crypto.createHash('sha256').update(url).digest('hex').slice(0, 16)}`;
 
 export async function runWorker({ hub, key, dir = path.join(os.homedir(), '.crewboard-worker'), capacity = 2, signal, log = console.log } = {}) {
   hub = hub.replace(/\/$/, '');
@@ -31,13 +34,17 @@ export async function runWorker({ hub, key, dir = path.join(os.homedir(), '.crew
   };
 
   async function checkout(job) {
-    const repoDir = path.join(dir, 'repos', safe(job.repo));
+    if (!/^(https:\/\/|ssh:\/\/|git@|file:\/\/|\/)[^\s]+$/.test(job.repo)) throw new Error(`Refusing repository URL ${job.repo}`);
+    if (!/^crewboard\/todo-\d+$/.test(job.branch)) throw new Error(`Refusing branch ${job.branch}`);
+    const repoDir = path.join(dir, 'repos', repoKey(job.repo));
     if (!fs.existsSync(repoDir)) {
       fs.mkdirSync(path.dirname(repoDir), { recursive: true });
-      await git(path.dirname(repoDir), ['clone', '--quiet', job.repo, repoDir]);
+      await git(path.dirname(repoDir), ['clone', '--quiet', '--', job.repo, repoDir]);
     }
+    const origin = await git(repoDir, ['remote', 'get-url', 'origin']);
+    if (origin !== job.repo) throw new Error(`Checkout at ${repoDir} belongs to ${origin}, not ${job.repo}`);
     await git(repoDir, ['fetch', '--quiet', 'origin', job.branch]);
-    const wt = path.join(dir, 'worktrees', safe(job.repo), safe(job.branch));
+    const wt = path.join(dir, 'worktrees', repoKey(job.repo), safe(job.branch));
     if (fs.existsSync(wt)) {
       await git(wt, ['reset', '--hard', `origin/${job.branch}`]);
       await git(wt, ['clean', '-fd']);
@@ -52,11 +59,18 @@ export async function runWorker({ hub, key, dir = path.join(os.homedir(), '.crew
     const ctrl = new AbortController();
     running.set(job.id, ctrl);
     let buf = '';
+    let misses = 0;
+    // Reports output and learns about cancels. If the hub stays unreachable, stop: nobody is waiting.
     const flush = async () => {
       const text = buf;
       buf = '';
-      const r = await call(`/workers/jobs/${job.id}/progress`, { text }).catch(() => ({}));
-      if (r.cancel) ctrl.abort();
+      try {
+        const r = await call(`/workers/jobs/${job.id}/progress`, { text });
+        misses = 0;
+        if (r.cancel) ctrl.abort();
+      } catch {
+        if (++misses >= 20) ctrl.abort();
+      }
     };
     const ticker = setInterval(() => flush(), 1500);
     try {
@@ -74,10 +88,12 @@ export async function runWorker({ hub, key, dir = path.join(os.homedir(), '.crew
         settings: job.settings || {},
         onText: (c) => (buf += c),
       });
-      await commitAll(cwd, `#${job.todo} ${job.title}`).catch(() => {});
-      await git(cwd, ['push', '--force', 'origin', `HEAD:refs/heads/${job.branch}`]);
       clearInterval(ticker);
-      await flush();
+      await flush(); // last chance to hear about a cancel before anything is pushed
+      if (ctrl.signal.aborted) throw new Error('Stopped');
+      await commitAll(cwd, `#${job.todo} ${job.title}`).catch(() => {});
+      // Lease on the commit the hub handed us, so a newer branch is never overwritten.
+      await git(cwd, ['push', `--force-with-lease=refs/heads/${job.branch}:${job.startSha || ''}`, 'origin', `HEAD:refs/heads/${job.branch}`]);
       await call(`/workers/jobs/${job.id}/done`, { ok: true, text: res.text, sessionId: res.sessionId, usage: res.usage });
       log(`#${job.todo} done`);
     } catch (e) {

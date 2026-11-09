@@ -10,7 +10,6 @@ export function retroStats(data, days = 7, end = Date.now()) {
   for (const r of runs) if (r.kind === 'build') builds.set(r.todoId, (builds.get(r.todoId) || 0) + 1);
   const reworked = [...builds.entries()].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1]);
   const touched = todos.filter((t) => builds.has(t.id));
-  const withChecks = touched.filter((t) => t.checks);
   const findings = { high: 0, medium: 0, low: 0 };
   for (const t of touched) for (const f of t.review?.findings || []) findings[f.severity] = (findings[f.severity] || 0) + 1;
   const conflicts = touched.filter((t) => t.messages.some((m) => /conflicts with the latest/i.test(m.text) && inWin(m.at))).length;
@@ -41,7 +40,10 @@ export function retroStats(data, days = 7, end = Date.now()) {
     tokens: runs.reduce((s, r) => s + r.inputTokens + r.outputTokens, 0),
     reworked: reworked.slice(0, 5).map(([id, n]) => ({ number: todos.find((t) => t.id === id)?.number, title: todos.find((t) => t.id === id)?.title, rounds: n })),
     reworkRate: touched.length ? reworked.length / touched.length : 0,
-    checksFirstPass: withChecks.length ? withChecks.filter((t) => t.checks.passed && !t.checks.fixes).length / withChecks.length : null,
+    checksFirstPass: (() => {
+      const log = todos.flatMap((t) => (t.checkLog || []).filter((c) => inWin(c.at)));
+      return log.length ? log.filter((c) => c.firstTry).length / log.length : null;
+    })(),
     findings,
     conflicts,
     medianLeadMs: leadTimes.length ? leadTimes[Math.floor(leadTimes.length / 2)] : null,
