@@ -1,0 +1,149 @@
+import { useEffect, useState, useSyncExternalStore } from 'react';
+
+export type Phase = 'todo' | 'queued' | 'planning' | 'confirm' | 'building' | 'review' | 'done' | 'failed' | 'closed';
+export interface Message { id: string; role: 'user' | 'agent' | 'system'; text: string; at: string; agentId?: string; kind?: string; error?: boolean; durationMs?: number; pending?: boolean }
+export interface Todo {
+  id: string; number: number; title: string; description: string; labels: string[]; projectId: string | null; agentId: string | null;
+  phase: Phase; mode: 'plan' | 'run'; plan: string; planApproved: boolean; messages: Message[]; live: string; runtime?: string;
+  worktree?: string | null; branch?: string; diffStat?: string; error?: string | null; createdAt: string; updatedAt: string; scheduleId?: string | null;
+}
+export interface Agent { id: string; name: string; role: string; runtime: string; model: string; color: string }
+export interface Project { id: string; name: string; path: string; git?: boolean }
+export interface Schedule { id: string; title: string; description: string; projectId?: string | null; agentId?: string | null; everyMinutes: number; enabled: boolean; mode: 'plan' | 'run'; nextAt?: string; lastAt?: string }
+export interface ChiefMessage { id: string; role: 'user' | 'chief'; text: string; at: string; todoIds?: string[]; error?: boolean }
+export interface Run { id: string; todoId: string; number: number; agentId?: string; runtime: string; kind: string; ok: boolean; startedAt: string; durationMs: number; inputTokens: number; outputTokens: number; costUsd: number }
+export interface Runtime { id: string; name: string; available: boolean; version: string }
+export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean }
+export interface State {
+  settings: Settings; projects: Project[]; agents: Agent[]; todos: Todo[]; chief: ChiefMessage[]; chiefBusy: boolean;
+  schedules: Schedule[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;
+}
+
+// The desktop app passes its server address in the URL hash; the web build talks to its own origin.
+const BASE = new URLSearchParams(location.hash.slice(1)).get('api') || '';
+
+export async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(BASE + '/api' + path, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data as T;
+}
+
+// ---- a tiny global store fed by server-sent events ----
+let state: State | null = null;
+let online = false;
+const listeners = new Set<() => void>();
+const emit = () => listeners.forEach((l) => l());
+const liveListeners = new Set<(todoId: string, text: string) => void>();
+
+let refreshing: Promise<void> | null = null;
+let again = false;
+async function refresh() {
+  if (refreshing) {
+    again = true;
+    return;
+  }
+  refreshing = api<State>('GET', '/state')
+    .then((s) => {
+      state = s;
+      emit();
+    })
+    .catch(() => {})
+    .finally(() => {
+      refreshing = null;
+      if (again) {
+        again = false;
+        refresh();
+      }
+    });
+}
+
+function connect() {
+  const es = new EventSource(BASE + '/api/events');
+  es.addEventListener('open', () => {
+    online = true;
+    emit();
+  });
+  es.addEventListener('state', () => refresh());
+  es.addEventListener('delta', (e) => {
+    const { todoId, text } = JSON.parse((e as MessageEvent).data);
+    if (state) {
+      const t = state.todos.find((x) => x.id === todoId);
+      if (t) t.live = (t.live || '') + text;
+    }
+    liveListeners.forEach((l) => l(todoId, text));
+  });
+  es.addEventListener('error', () => {
+    online = false;
+    emit();
+  });
+}
+connect();
+refresh();
+
+export function useAppState() {
+  return useSyncExternalStore(
+    (cb) => (listeners.add(cb), () => listeners.delete(cb)),
+    () => state,
+  );
+}
+export function useOnline() {
+  return useSyncExternalStore(
+    (cb) => (listeners.add(cb), () => listeners.delete(cb)),
+    () => online,
+  );
+}
+
+/** Live output of a running todo, updated on every streamed chunk. */
+export function useLive(todo: Todo | undefined) {
+  const [text, setText] = useState(todo?.live || '');
+  useEffect(() => {
+    setText(todo?.live || '');
+    if (!todo) return;
+    const l = (id: string) => id === todo.id && setText(state?.todos.find((x) => x.id === id)?.live || '');
+    liveListeners.add(l);
+    return () => void liveListeners.delete(l);
+  }, [todo?.id, todo?.phase]);
+  return text;
+}
+
+export const actions = {
+  say: (text: string, projectId?: string | null) => api('POST', '/chief', { text, projectId }),
+  clearChat: () => api('DELETE', '/chief'),
+  createTodo: (t: Partial<Todo> & { start?: boolean }) => api<Todo>('POST', '/todos', t),
+  updateTodo: (id: string, patch: Partial<Todo>) => api('PATCH', `/todos/${id}`, patch),
+  deleteTodo: (id: string) => api('DELETE', `/todos/${id}`),
+  act: (id: string, action: string, extra: Record<string, unknown> = {}) => api('POST', `/todos/${id}/action`, { action, ...extra }),
+  reply: (id: string, text: string) => api('POST', `/todos/${id}/messages`, { text }),
+  settings: (patch: Partial<Settings>) => api('PATCH', '/settings', patch),
+  save: (kind: 'agents' | 'projects' | 'schedules', item: any) => (item.id ? api('PATCH', `/${kind}/${item.id}`, item) : api('POST', `/${kind}`, item)),
+  remove: (kind: 'agents' | 'projects' | 'schedules', id: string) => api('DELETE', `/${kind}/${id}`),
+  checkPath: (path: string) => api<{ exists: boolean; git: boolean }>('GET', `/check-path?path=${encodeURIComponent(path)}`),
+  rescanRuntimes: () => api('GET', '/runtimes').then(refresh),
+};
+
+export const COLUMNS: { key: string; phases: Phase[]; drop: Phase; dot: string }[] = [
+  { key: 'backlog', phases: ['todo'], drop: 'todo', dot: 'var(--c-gray)' },
+  { key: 'progress', phases: ['queued', 'planning', 'building'], drop: 'queued', dot: 'var(--c-blue)' },
+  { key: 'needs', phases: ['confirm', 'review', 'failed'], drop: 'review', dot: 'var(--c-amber)' },
+  { key: 'done', phases: ['done', 'closed'], drop: 'done', dot: 'var(--c-green)' },
+];
+
+export function ago(iso: string, lang: string) {
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  const rtf = new Intl.RelativeTimeFormat(lang === 'zh' ? 'zh-CN' : 'en', { numeric: 'auto' });
+  if (s < 60) return rtf.format(-Math.round(s), 'second');
+  if (s < 3600) return rtf.format(-Math.round(s / 60), 'minute');
+  if (s < 86400) return rtf.format(-Math.round(s / 3600), 'hour');
+  return rtf.format(-Math.round(s / 86400), 'day');
+}
+
+export function duration(ms = 0) {
+  if (ms < 1000) return `${ms}ms`;
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+}

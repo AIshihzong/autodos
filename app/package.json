@@ -1,0 +1,48 @@
+{
+  "name": "crewboard",
+  "version": "0.1.0",
+  "description": "A task board where you and your AI coding agents work together.",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.js",
+  "scripts": {
+    "dev": "node scripts/dev.js",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "desktop": "vite build && electron .",
+    "dist:mac": "vite build && electron-builder --mac",
+    "mcp": "node mcp/server.js",
+    "test": "node --test server/*.test.js",
+    "typecheck": "tsc --noEmit -p web",
+    "check:desktop": "vite build && CREWBOARD_SMOKE=../checks/desktop.png electron ."
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  },
+  "build": {
+    "appId": "dev.crewboard.app",
+    "productName": "Crewboard",
+    "files": [
+      "desktop/**",
+      "server/**",
+      "dist/**",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": "dmg"
+    },
+    "directories": {
+      "output": "release"
+    }
+  }
+}

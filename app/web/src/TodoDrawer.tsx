@@ -1,0 +1,222 @@
+import { useEffect, useRef, useState } from 'react';
+import { actions, ago, duration, State, useLive } from './api';
+import { PhaseBadge } from './Board';
+import { RichText } from './Chat';
+import { useLang, useT } from './i18n';
+import { Avatar, Icon } from './icons';
+
+export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: string; onClose: () => void; onOpen: (id: string) => void }) {
+  const t = useT();
+  const lang = useLang();
+  const todo = state.todos.find((x) => x.id === id);
+  const live = useLive(todo);
+  const [reply, setReply] = useState('');
+  const [error, setError] = useState('');
+  const [title, setTitle] = useState(todo?.title || '');
+  const list = useRef<HTMLDivElement>(null);
+
+  useEffect(() => setTitle(todo?.title || ''), [todo?.id, todo?.title]);
+  useEffect(() => {
+    list.current?.scrollTo({ top: list.current.scrollHeight });
+  }, [todo?.messages.length, live]);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [onClose]);
+
+  if (!todo) return null;
+  const agent = state.agents.find((a) => a.id === todo.agentId);
+  const running = todo.phase === 'planning' || todo.phase === 'building';
+
+  const run = async (fn: () => Promise<unknown>) => {
+    setError('');
+    try {
+      await fn();
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+  const act = (a: string, extra?: Record<string, unknown>) => run(() => actions.act(todo.id, a, extra));
+  const send = () => {
+    const v = reply.trim();
+    if (!v) return;
+    setReply('');
+    run(() => actions.reply(todo.id, v));
+  };
+
+  return (
+    <div className="drawer-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <aside className="drawer" role="dialog" aria-label={todo.title}>
+        <header className="drawer-head">
+          <span className="num">#{todo.number}</span>
+          <PhaseBadge phase={todo.phase} />
+          <span className="grow" />
+          <button className="icon-btn" title={t.delete} onClick={() => confirm(`${t.delete} #${todo.number}?`) && run(async () => (await actions.deleteTodo(todo.id), onClose()))}>
+            <Icon name="trash" size={15} />
+          </button>
+          <button className="icon-btn" onClick={onClose} aria-label="Close">
+            <Icon name="x" size={16} />
+          </button>
+        </header>
+        <input
+          className="title-input"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          onBlur={() => title.trim() && title !== todo.title && actions.updateTodo(todo.id, { title: title.trim() })}
+          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+        />
+        <div className="drawer-props">
+          <label>
+            <Avatar name={agent?.name} color={agent?.color} size={18} />
+            <select value={todo.agentId || ''} onChange={(e) => actions.updateTodo(todo.id, { agentId: e.target.value })}>
+              {state.agents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <Icon name="folder" size={15} />
+            <select value={todo.projectId || ''} disabled={!!todo.worktree} onChange={(e) => actions.updateTodo(todo.id, { projectId: e.target.value || null })}>
+              <option value="">{t.noProject}</option>
+              {state.projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {todo.branch && (
+            <span className="prop" title={todo.worktree || ''}>
+              <Icon name="branch" size={15} /> {todo.branch}
+            </span>
+          )}
+          {todo.runtime && <span className="prop muted">{todo.runtime}</span>}
+          <span className="prop muted">{ago(todo.createdAt, lang)}</span>
+        </div>
+
+        <div className="drawer-actions">
+          {todo.phase === 'todo' && (
+            <>
+              <button className="btn primary" onClick={() => act('start', { mode: 'run' })}>
+                <Icon name="play" size={13} /> {t.runNow}
+              </button>
+              <button className="btn" onClick={() => act('start', { mode: 'plan' })}>
+                {t.planFirst}
+              </button>
+            </>
+          )}
+          {todo.phase === 'confirm' && (
+            <button className="btn primary" onClick={() => act('confirm')}>
+              <Icon name="check" size={14} /> {t.confirm}
+            </button>
+          )}
+          {todo.phase === 'review' && (
+            <>
+              <button className="btn primary" onClick={() => act('done')}>
+                <Icon name="check" size={14} /> {t.markDone}
+              </button>
+              {todo.worktree && (
+                <button className="btn" onClick={() => act('done', { merge: false })}>
+                  {t.doneNoMerge}
+                </button>
+              )}
+            </>
+          )}
+          {(running || todo.phase === 'queued') && (
+            <button className="btn" onClick={() => act('stop')}>
+              <Icon name="stop" size={13} /> {t.stop}
+            </button>
+          )}
+          {todo.phase === 'failed' && (
+            <button className="btn primary" onClick={() => act('retry')}>
+              <Icon name="retry" size={14} /> {t.retry}
+            </button>
+          )}
+          {(todo.phase === 'done' || todo.phase === 'closed') && (
+            <button className="btn" onClick={() => act('start')}>
+              <Icon name="retry" size={14} /> {t.reopen}
+            </button>
+          )}
+          {!['done', 'closed'].includes(todo.phase) && (
+            <button className="btn ghost" onClick={() => act('close')}>
+              {t.close}
+            </button>
+          )}
+        </div>
+        {error && <div className="error-line pad-x">{error}</div>}
+
+        <div className="thread" ref={list}>
+          {todo.description && <div className="desc">{todo.description}</div>}
+          {todo.messages.length === 0 && !running && <p className="hint">{t.noMessages}</p>}
+          {todo.messages.map((m) => {
+            const a = state.agents.find((x) => x.id === m.agentId);
+            return (
+              <div key={m.id} className={`msg ${m.role} ${m.error ? 'err' : ''}`}>
+                {m.role === 'agent' && (
+                  <div className="msg-head">
+                    <Avatar name={a?.name} color={a?.color} size={18} />
+                    <strong>{a?.name || 'Agent'}</strong>
+                    {m.kind === 'plan' && <span className="label">{t.plan}</span>}
+                    {m.durationMs ? <span className="muted small">{duration(m.durationMs)}</span> : null}
+                  </div>
+                )}
+                <div className="msg-body">
+                  <RichText text={m.text} state={state} onOpen={onOpen} />
+                </div>
+              </div>
+            );
+          })}
+          {running && (
+            <div className="msg agent live">
+              <div className="msg-head">
+                <Avatar name={agent?.name} color={agent?.color} size={18} />
+                <strong>{agent?.name}</strong>
+                <span className="spinner" />
+                <span className="muted small">{t.liveOutput}</span>
+              </div>
+              {live && <pre className="live-out">{live.slice(-4000)}</pre>}
+            </div>
+          )}
+          {todo.diffStat && todo.phase === 'review' && (
+            <div className="msg system">
+              <div className="msg-head">
+                <strong>{t.changes}</strong>
+              </div>
+              <pre className="live-out">{todo.diffStat}</pre>
+            </div>
+          )}
+        </div>
+
+        <form
+          className="composer drawer-composer"
+          onSubmit={(e) => {
+            e.preventDefault();
+            send();
+          }}
+        >
+          <textarea
+            rows={2}
+            value={reply}
+            placeholder={t.replyPlaceholder}
+            onChange={(e) => setReply(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                send();
+              }
+            }}
+          />
+          <div className="composer-row">
+            <span className="grow" />
+            <button className="send" type="submit" disabled={!reply.trim()} aria-label={t.send}>
+              <Icon name="send" size={15} />
+            </button>
+          </div>
+        </form>
+      </aside>
+    </div>
+  );
+}

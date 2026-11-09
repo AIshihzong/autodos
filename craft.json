@@ -1,0 +1,14 @@
+{
+  "request": "Rebuild a todos.dev-style web app and desktop client (original implementation, own branding).",
+  "target": "https://todos.dev",
+  "mode": "clean-room",
+  "name": "Crewboard",
+  "stack": { "server": "Node.js (no framework, JSON file store, SSE)", "web": "React + Vite + TypeScript", "desktop": "Electron", "mcp": "stdio MCP server" },
+  "status": "ready",
+  "steps": ["research", "build", "check", "ready"],
+  "history": [
+    { "at": "2026-11-09", "step": "research", "note": "Captured public pages and docs into capture/" },
+    { "at": "2026-11-09", "step": "build", "note": "Built app/ (server, web, desktop, mcp)" },
+    { "at": "2026-11-09", "step": "check", "note": "See checks/report.md" }
+  ]
+}
