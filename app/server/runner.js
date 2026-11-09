@@ -5,9 +5,9 @@ import { EventEmitter } from 'node:events';
 import { id, now } from './store.js';
 import { runtimes, resolveRuntime, detectRuntimes } from './runtimes.js';
 import { runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock, changedFiles, autoFixable } from './quality.js';
-import { ensureWorktree, commitAll, mergeBranch, removeWorktree, diffStat, diffText } from './git.js';
+import { ensureWorktree, commitAll, mergeBranch, removeWorktree, diffStat, diffText, git } from './git.js';
 
-export const PHASES = ['todo', 'queued', 'planning', 'confirm', 'building', 'asking', 'review', 'done', 'failed', 'closed'];
+export const PHASES = ['todo', 'queued', 'planning', 'confirm', 'building', 'asking', 'review', 'merging', 'done', 'failed', 'closed'];
 
 /** An agent that needs the person's decision ends its reply with an ```ask block. */
 export function parseAsk(text) {
@@ -26,6 +26,10 @@ export class Runner extends EventEmitter {
     this.store = store;
     this.running = new Map(); // todoId -> AbortController
     // Anything that was mid-run when the app quit goes back to the queue.
+    setImmediate(() => {
+      // Merges that were waiting when the app quit pick up where they left off.
+      for (const pid of new Set(store.data.todos.filter((t) => t.phase === 'merging').map((t) => t.projectId))) this.drainMerges(pid);
+    });
     store.update((d) => {
       for (const t of d.todos) {
         if (ACTIVE.has(t.phase)) t.phase = 'queued';
@@ -53,7 +57,7 @@ export class Runner extends EventEmitter {
 
   /** True while an agent turn for this todo is in flight (including one that is still shutting down). */
   busy(t) {
-    return this.running.has(t.id) || t.phase === 'queued' || !!t.completing;
+    return this.running.has(t.id) || t.phase === 'queued' || t.phase === 'merging' || !!t.completing;
   }
 
   start(t, mode) {
@@ -138,27 +142,93 @@ export class Runner extends EventEmitter {
     const willMerge = merge && t.worktree && project;
     // Merging is only safe once the latest turn finished and its result waits at Review.
     if (willMerge && t.phase !== 'review') throw new Error('Only a todo at Review can be merged. Run it to Review first, or choose Done without merging.');
-    t.completing = true;
     if (willMerge) {
-      try {
-        await commitAll(t.worktree, `#${t.number} ${t.title}`);
-        await mergeBranch(project.path, t.branch, `Merge #${t.number}: ${t.title}`);
-        this.addMessage(t, 'system', `Merged ${t.branch} into the project's current branch.`);
-        await removeWorktree(project.path, t.worktree, t.branch, true);
-        t.worktree = null;
-      } catch (e) {
-        this.addMessage(t, 'system', `Merge failed, so the todo stays in Review. ${e.message}`, { error: true });
-        this.setPhase(t, 'review');
-        this.store.changed();
-        throw new Error('Merge failed: ' + e.message);
-      } finally {
-        t.completing = false;
-      }
-    } else if (!merge) {
+      // Merges go through a per-project queue, one at a time, each re-checked on top of the latest base.
+      t.mergeQueuedAt = now();
+      this.setPhase(t, 'merging');
+      this.store.changed();
+      this.drainMerges(project.id);
+      return;
+    }
+    t.completing = true;
+    if (!merge) {
       this.addMessage(t, 'system', 'Marked done without merging. The changes stay on their branch.');
     }
     t.completing = false;
     this.setPhase(t, 'done');
+    this.store.changed();
+  }
+
+  // ---------- the merge queue ----------
+
+  #draining = new Set();
+
+  mergeQueue(projectId) {
+    return this.store.data.todos.filter((x) => x.phase === 'merging' && x.projectId === projectId).sort((a, b) => (a.mergeQueuedAt || '').localeCompare(b.mergeQueuedAt || ''));
+  }
+
+  async drainMerges(projectId) {
+    if (this.#draining.has(projectId)) return;
+    this.#draining.add(projectId);
+    try {
+      for (;;) {
+        const next = this.mergeQueue(projectId)[0];
+        if (!next) break;
+        await this.#mergeOne(next).catch((e) => this.#mergeBack(next, e.message));
+      }
+    } finally {
+      this.#draining.delete(projectId);
+    }
+  }
+
+  async #mergeOne(t) {
+    const s = this.store.data.settings;
+    const project = this.store.project(t.projectId);
+    if (!project || !t.worktree || !fs.existsSync(t.worktree)) return this.#mergeBack(t, 'The todo has no worktree to merge');
+    const who = ['-c', 'user.name=Crewboard', '-c', 'user.email=crewboard@localhost'];
+    await commitAll(t.worktree, `#${t.number} ${t.title}`);
+    const base = await git(project.path, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    // 1. Bring the latest base into the todo branch, in the todo's own worktree.
+    try {
+      await git(t.worktree, [...who, 'merge', '--no-edit', base]);
+    } catch (e) {
+      await git(t.worktree, ['merge', '--abort']).catch(() => {});
+      return this.#mergeBack(t, `It conflicts with the latest ${base}`, { conflict: true, base });
+    }
+    // 2. Re-run the project checks on the combined code.
+    const commands = (project.checks || []).filter(Boolean);
+    if (s.verify !== false && commands.length) {
+      t.stage = 'verifying';
+      this.store.changed();
+      const results = await runChecks(t.worktree, commands, {});
+      t.stage = null;
+      t.checks = { results, passed: results.every((r) => r.ok), fixes: 0, at: now(), onBase: base };
+      if (!t.checks.passed) return this.#mergeBack(t, `Checks fail on top of the latest ${base}: ${results.filter((r) => !r.ok).map((r) => r.command).join(', ')}`);
+    }
+    // 3. Land it. After step 1 this is a clean merge unless the base moved in the meantime.
+    await mergeBranch(project.path, t.branch, `Merge #${t.number}: ${t.title}`);
+    this.addMessage(t, 'system', `Merged ${t.branch} into ${base}${commands.length && s.verify !== false ? ' after the checks passed on the latest code' : ''}.`);
+    await removeWorktree(project.path, t.worktree, t.branch, true);
+    t.worktree = null;
+    this.setPhase(t, 'done');
+    this.store.changed();
+  }
+
+  #mergeBack(t, reason, { conflict = false, base = '' } = {}) {
+    t.stage = null;
+    const s = this.store.data.settings;
+    if (conflict && s.mergeAutoResolve !== false) {
+      // Hand the conflict to the author: it merges the base itself, resolves, and comes back to Review.
+      this.addMessage(t, 'system', `${reason}. Sent back to the agent to merge ${base} and resolve the conflicts.`, { error: true });
+      this.addMessage(t, 'system', `Before this can land, run \`git merge ${base}\` in this worktree, resolve every conflict keeping the intent of both sides, make sure no conflict markers remain, and commit. Then summarize how you resolved them.`, { pending: true, hidden: true });
+      t.revision = 'build';
+      t.budgetFrom = now();
+      this.setPhase(t, 'queued');
+      this.pump();
+    } else {
+      this.addMessage(t, 'system', `${reason}. Back to Review; fix it or reply with instructions, then click Done again.`, { error: true });
+      this.setPhase(t, 'review');
+    }
     this.store.changed();
   }
 
@@ -171,6 +241,8 @@ export class Runner extends EventEmitter {
     for (const t of queued) {
       if (this.running.size >= limit) break;
       if (this.running.has(t.id)) continue; // previous turn still shutting down
+      const machine = this.store.agent(t.agentId)?.machine;
+      if (machine && this.workers?.full(machine)) continue; // that machine is busy; others may run
       this.#turn(t);
     }
   }
@@ -179,7 +251,9 @@ export class Runner extends EventEmitter {
     const d = this.store.data;
     const agent = this.store.agent(t.agentId) || d.agents[0];
     const kind = t.revision === 'plan' || (t.mode === 'plan' && !t.planApproved) ? 'plan' : 'build';
-    const runtimeId = resolveRuntime(agent?.runtime && agent.runtime !== 'auto' ? agent.runtime : d.settings.defaultRuntime);
+    const wanted = agent?.runtime && agent.runtime !== 'auto' ? agent.runtime : d.settings.defaultRuntime;
+    // A remote machine picks among its own installed runtimes; locally we resolve here.
+    const runtimeId = agent?.machine ? wanted || 'auto' : resolveRuntime(wanted);
     const ctrl = new AbortController();
     this.running.set(t.id, ctrl);
     this.setPhase(t, kind === 'plan' ? 'planning' : 'building');
@@ -258,14 +332,18 @@ export class Runner extends EventEmitter {
     ctrl.lastStart = started;
     ctrl.lastRuntime = runtimeId;
     t.live = '';
+    const machine = label ? '' : agent?.machine || '';
     let res;
     try {
+      if (machine) {
+        res = await this.#remoteTurn(t, { machine, runtimeId, kind, prompt, model: agent?.model, ctrl, fresh });
+      } else
       res = await runtimes[runtimeId].run({
       prompt,
       cwd,
       kind,
       title: t.title,
-      sessionId: runtimeId === 'claude' && !fresh ? t.sessionId : null,
+      sessionId: runtimeId === 'claude' && !fresh && !t.sessionMachine ? t.sessionId : null,
       model: kind === 'review' ? '' : agent?.model,
       signal: ctrl.signal,
       settings: d.settings,
@@ -280,10 +358,45 @@ export class Runner extends EventEmitter {
       throw e;
     }
     if (ctrl.signal.aborted) throw new Error('Stopped');
-    if (!fresh) t.sessionId = res.sessionId || t.sessionId;
+    if (!fresh) {
+      t.sessionId = res.sessionId || t.sessionId;
+      if (!machine) t.sessionMachine = '';
+    }
     t.live = '';
     this.#recordRun(t, label ? { id: label } : agent, runtimeId, kind, started, res.usage, true);
     this.#checkBudget(t, ctrl);
+    return res;
+  }
+
+  /**
+   * Run a turn on another machine: push the todo branch to the project's git remote, let the worker
+   * run the agent on its own checkout and push back, then bring the result into the local worktree.
+   */
+  async #remoteTurn(t, { machine, runtimeId, kind, prompt, model, ctrl, fresh }) {
+    if (!this.workers?.get(machine)) throw new Error(`Machine "${machine}" is not registered any more. Pick another machine for this agent.`);
+    const project = this.store.project(t.projectId);
+    if (!project || !t.worktree) throw new Error('Remote machines work on git projects only: add the project as a git repository with worktrees on.');
+    const repo = await git(project.path, ['remote', 'get-url', 'origin']).catch(() => '');
+    if (!repo) throw new Error(`Remote machines need a shared git remote: add one to ${project.path} as "origin".`);
+    const base = await git(project.path, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    await commitAll(t.worktree, `#${t.number} ${t.title}`).catch(() => {});
+    // The local worktree is the source of truth for the branch between turns.
+    await git(t.worktree, ['push', '--force', 'origin', `HEAD:refs/heads/${t.branch}`]);
+    const sameMachineSession = t.sessionMachine === machine ? t.sessionId : null;
+    const res = await this.workers.run(
+      machine,
+      { todo: t.number, title: t.title, runtimeId, kind, prompt, model: model || '', sessionId: fresh ? null : sameMachineSession, repo, branch: t.branch, base, settings: { claudePermissionMode: this.store.data.settings.claudePermissionMode } },
+      {
+        signal: ctrl.signal,
+        onText: (chunk) => {
+          t.live = (t.live + chunk).slice(-20000);
+          this.emit('delta', t.id, chunk);
+        },
+      },
+    );
+    await git(t.worktree, ['fetch', 'origin', t.branch]);
+    await git(t.worktree, ['reset', '--hard', `origin/${t.branch}`]);
+    if (!fresh) t.sessionMachine = machine;
     return res;
   }
 

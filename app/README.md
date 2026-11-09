@@ -57,6 +57,24 @@ Webhooks need a public address (a tunnel such as `cloudflared` to this Mac). `/h
 
 **Notification channels** (Settings): Feishu/Lark and DingTalk bots (with optional signing secret), WeCom, Slack or any JSON webhook. Only public https addresses are allowed, redirects are not followed, and webhook URLs are never sent back to the browser.
 
+## Merge queue
+
+Done on a todo with a branch puts it in its project's merge queue (phase *Merging*). One at a time, Crewboard merges the latest base branch into the todo branch in its worktree, re-runs the project checks on the combined code, and only then merges it into the base. A conflict goes back to the author agent with instructions to merge and resolve it (Settings: on by default), then returns to Review; failing checks go straight back to Review. Say "ship it" to queue everything in Review.
+
+## Other machines
+
+Settings → Machines → *Add machine* gives a key. On the other computer, in a copy of this app, run:
+
+```bash
+npm run worker -- --hub http://localhost:4747 --key cbk_…
+```
+
+The worker connects out to the hub (no open port), long-polls for work, and for each turn checks out the todo branch from the project's git remote `origin`, runs Claude Code or Codex there, commits and pushes the branch back; the hub pulls it into the todo's worktree, so checks, review and merge stay on the hub. Pick the machine per agent (Agents → Machine). Each machine has its own parallel limit. Reach the hub through an SSH tunnel (`ssh -L 4747:localhost:4747 hub-mac`) or a public https tunnel; `/workers/*` only answers to a machine key.
+
+## Weekly retro
+
+Usage → Weekly retro shows the last 7 days: done and created todos, rework rate, checks green on the first try, review findings, merge conflicts, median time to done, the most reworked todos and recurring problems. *Ask the lead to write it up* (or say "retro" / "周回顾") posts a summary with suggestions in the conversation.
+
 ## Projects and git
 
 Add a folder under **Projects**. If it is a git repository, each todo gets branch `crewboard/todo-N` in its own worktree, each finished turn is committed there, Review shows the diff stat, and **Done** merges it into the branch your main checkout is on (or **Done without merging** leaves it on the branch). Plain folders are edited in place.

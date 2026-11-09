@@ -101,6 +101,7 @@ test('git project: todo runs in its own worktree and Done merges it', async () =
   assert.match((await call('GET', `/todos/${t.number}`)).body.diff, /b\.txt/, 'review carries the full diff');
   const r = await call('POST', `/todos/${t.number}/action`, { action: 'done' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
+  await waitFor(async () => (await phaseOf(t.number)) === 'done');
   assert.ok(fs.existsSync(path.join(repo, 'b.txt')), 'change merged into the main checkout');
   assert.ok(!fs.existsSync(wt), 'worktree cleaned up');
 });
@@ -148,10 +149,9 @@ test("Done never aborts a merge the person already has in progress", async () =>
     g('merge', 'side');
   } catch {}
   assert.ok(fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD')));
-  const r = await call('POST', `/todos/${t.number}/action`, { action: 'done' });
-  assert.equal(r.status, 400);
+  await call('POST', `/todos/${t.number}/action`, { action: 'done' });
+  await waitFor(async () => (await phaseOf(t.number)) === 'review');
   assert.ok(fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD')), "the person's merge is left alone");
-  assert.equal(await phaseOf(t.number), 'review');
 });
 
 test('a todo with unmerged worktree changes is not silently marked done outside Review', async () => {
@@ -322,4 +322,101 @@ test('channels: gate events are posted to a webhook channel', async () => {
   await waitFor(async () => got.some((g) => g.todo === t.number && g.phase === 'review'), 20000);
   srv.store.data.channels = [];
   hookSrv.close();
+});
+
+test('merge queue: two todos land one after another, a conflict goes back to the agent', async () => {
+  const repo = path.join(tmp, 'repo-mq');
+  fs.mkdirSync(repo);
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: repo }).toString().trim();
+  g('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'shared.txt'), 'base\n');
+  g('add', '.');
+  g('commit', '-qm', 'init');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  const mk = async (title) => (await call('POST', '/todos', { title, projectId: p.id, start: true })).body;
+  const a = await mk('Queue A');
+  const b = await mk('Queue B');
+  for (const t of [a, b]) await waitFor(async () => (await call('GET', `/todos/${t.number}`)).body.worktree);
+  const wtA = (await call('GET', `/todos/${a.number}`)).body.worktree;
+  const wtB = (await call('GET', `/todos/${b.number}`)).body.worktree;
+  fs.writeFileSync(path.join(wtA, 'a.txt'), 'a'); // independent changes
+  fs.writeFileSync(path.join(wtB, 'b.txt'), 'b');
+  for (const t of [a, b]) await waitFor(async () => (await phaseOf(t.number)) === 'review', 20000);
+  await call('POST', `/todos/${a.number}/action`, { action: 'done' });
+  await call('POST', `/todos/${b.number}/action`, { action: 'done' });
+  for (const t of [a, b]) await waitFor(async () => (await phaseOf(t.number)) === 'done', 20000);
+  assert.ok(fs.existsSync(path.join(repo, 'a.txt')) && fs.existsSync(path.join(repo, 'b.txt')));
+
+  // A conflicting change: main moves after the todo started.
+  const c = await mk('Queue C');
+  await waitFor(async () => (await call('GET', `/todos/${c.number}`)).body.worktree);
+  const wtC = (await call('GET', `/todos/${c.number}`)).body.worktree;
+  fs.writeFileSync(path.join(wtC, 'shared.txt'), 'from C\n');
+  await waitFor(async () => (await phaseOf(c.number)) === 'review', 20000);
+  fs.writeFileSync(path.join(repo, 'shared.txt'), 'from main\n');
+  g('commit', '-qam', 'main moved');
+  await call('POST', `/todos/${c.number}/action`, { action: 'done' });
+  const back = await waitFor(async () => {
+    const x = (await call('GET', `/todos/${c.number}`)).body;
+    return x.messages.some((m) => /conflicts with the latest main/i.test(m.text)) && x;
+  }, 20000);
+  assert.ok(back.messages.some((m) => m.hidden && /git merge main/.test(m.text)), 'the agent got merge instructions');
+  assert.equal(fs.readFileSync(path.join(repo, 'shared.txt'), 'utf8'), 'from main\n', 'main untouched');
+});
+
+test('remote machine: a worker runs the turn on its own checkout and the result comes back through git', async () => {
+  const { runtimes } = await import('./runtimes.js');
+  const { runWorker } = await import('../worker/worker.js');
+  // A shared remote, and the project as a clone of it.
+  const origin = path.join(tmp, 'origin.git');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  const seed = path.join(tmp, 'seed');
+  execFileSync('git', ['clone', '-q', origin, seed]);
+  const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, stdio: 'pipe' }).toString().trim();
+  fs.writeFileSync(path.join(seed, 'README.md'), 'hi\n');
+  g(seed, 'add', '.');
+  g(seed, 'commit', '-qm', 'init');
+  g(seed, 'push', '-q', 'origin', 'HEAD:main');
+  const proj = path.join(tmp, 'proj-remote');
+  execFileSync('git', ['clone', '-q', origin, proj]);
+  const { body: p } = await call('POST', '/projects', { path: proj });
+  const { body: m } = await call('POST', '/workers', { name: 'mac-two', capacity: 1 });
+  assert.match(m.key, /^cbk_/);
+  const { body: agent } = await call('POST', '/agents', { name: 'Remote dev', role: 'anything', machine: 'mac-two' });
+
+  // The worker's demo run writes a file, standing in for a real agent's edit on the other machine.
+  const workerDir = path.join(tmp, 'worker-home');
+  const orig = runtimes.demo.run;
+  runtimes.demo.run = async (o) => {
+    if (o.cwd.startsWith(workerDir) && o.kind === 'build') fs.writeFileSync(path.join(o.cwd, 'remote.txt'), 'made on mac-two\n');
+    return orig(o);
+  };
+  const ctrl = new AbortController();
+  const done = runWorker({ hub: base, key: m.key, dir: workerDir, capacity: 1, signal: ctrl.signal, log: () => {} });
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Do it remotely', projectId: p.id, agentId: agent.id, start: true });
+    await waitFor(async () => (await phaseOf(t.number)) === 'review', 30000);
+    const after = (await call('GET', `/todos/${t.number}`)).body;
+    assert.ok(fs.existsSync(path.join(after.worktree, 'remote.txt')), 'the remote change is in the local worktree');
+    assert.match(after.diff, /remote\.txt/);
+    const w = (await call('GET', '/state')).body.workers.find((x) => x.id === 'mac-two');
+    assert.equal(w.online, true);
+    // Wrong key is refused.
+    const bad = await fetch(`${base}/workers/poll`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer nope' }, body: '{}' });
+    assert.equal(bad.status, 401);
+  } finally {
+    runtimes.demo.run = orig;
+    ctrl.abort();
+    await done.catch(() => {});
+  }
+});
+
+test('retro: numbers for the week, and the lead writes them up', async () => {
+  const r = (await call('GET', '/retro?days=7')).body;
+  assert.ok(r.done >= 1 && r.runs >= 1);
+  assert.ok(r.reworkRate >= 0 && r.reworkRate <= 1);
+  const { body: tp } = await call('POST', '/topics', {});
+  await call('POST', '/chief', { text: '周回顾', topicId: tp.id });
+  const m = await waitFor(async () => (await call('GET', '/state')).body.chief.find((x) => x.topicId === tp.id && x.role === 'chief'));
+  assert.match(m.text, /近 7 天回顾/);
 });

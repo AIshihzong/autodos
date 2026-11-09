@@ -311,6 +311,11 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
         </div>
         {error && <div className="error-line pad-x">{error}</div>}
         {todo.phase === 'asking' && todo.question && <QuestionCard todo={todo} />}
+        {todo.phase === 'merging' && (
+          <div className="merge-note small">
+            <span className="spinner" /> {t.mergeQueue}: {Math.max(1, state.todos.filter((x) => x.phase === 'merging' && x.projectId === todo.projectId && ((x as any).mergeQueuedAt || '') <= ((todo as any).mergeQueuedAt || '')).length)} / {state.todos.filter((x) => x.phase === 'merging' && x.projectId === todo.projectId).length} {t.inQueue}
+          </div>
+        )}
         {todo.diff && (
           <div className="seg drawer-tabs">
             <button className={tab === 'thread' ? 'on' : ''} onClick={() => setTab('thread')}>
@@ -329,7 +334,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
         <div className="thread" ref={list}>
           {todo.description && <div className="desc">{todo.description}</div>}
           {todo.messages.length === 0 && !running && <p className="hint">{t.noMessages}</p>}
-          {todo.messages.map((m) => {
+          {todo.messages.filter((m) => !m.hidden).map((m) => {
             const a = state.agents.find((x) => x.id === m.agentId);
             return (
               <div key={m.id} className={`msg ${m.role} ${m.error ? 'err' : ''}`}>

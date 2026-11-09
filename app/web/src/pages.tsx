@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { actions, Agent, ago, Commit, duration, FileEntry, Project, Rule, State } from './api';
+import { actions, Agent, ago, Commit, duration, FileEntry, Project, Retro, Rule, State } from './api';
 import { Dict, Lang, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
 
@@ -69,6 +69,17 @@ function AgentRow({ agent, state }: { agent: Agent; state: State }) {
             <label>
               {t.model}
               <input value={a.model} placeholder={t.modelHint} onChange={(e) => setA({ ...a, model: e.target.value })} />
+            </label>
+            <label>
+              {t.machine}
+              <select value={a.machine || ''} onChange={(e) => setA({ ...a, machine: e.target.value })}>
+                <option value="">{t.thisMac}</option>
+                {state.workers.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name} {w.online ? '●' : '○'}
+                  </option>
+                ))}
+              </select>
             </label>
           </div>
         </div>
@@ -660,6 +671,54 @@ export function SchedulesPage({ state }: { state: State }) {
 }
 
 // ---------------- Usage ----------------
+function RetroPanel() {
+  const t = useT();
+  const lang = useLang();
+  const [r, setR] = useState<Retro | null>(null);
+  const [sent, setSent] = useState(false);
+  useEffect(() => {
+    actions.retro(7).then(setR, () => {});
+  }, []);
+  if (!r) return null;
+  const pct = (x: number | null) => (x == null ? '—' : `${Math.round(x * 100)}%`);
+  return (
+    <>
+      <h2>{t.retro}</h2>
+      <div className="stats">
+        {[
+          [t.doneN, r.done],
+          [t.createdN, r.created],
+          [t.openN, r.open],
+          [t.reworkRate, pct(r.reworkRate)],
+          [t.firstPass, pct(r.checksFirstPass)],
+          [t.findingsN, `${r.findings.high} / ${r.findings.medium}`],
+          [t.conflictsN, r.conflicts],
+          [t.leadTime, r.medianLeadMs == null ? '—' : duration(r.medianLeadMs)],
+        ].map(([k, v]) => (
+          <div key={String(k)} className="stat">
+            <span className="muted small">{k}</span>
+            <strong>{v}</strong>
+          </div>
+        ))}
+      </div>
+      {r.reworked.length > 0 && (
+        <p className="small">
+          <strong>{t.mostRework}:</strong> {r.reworked.map((x) => `#${x.number} ${x.title} (${x.rounds})`).join(' · ')}
+        </p>
+      )}
+      {r.failures.length > 0 && (
+        <p className="small">
+          <strong>{t.problems}:</strong> {r.failures.map((f) => `${f.text} ×${f.count}`).join(' · ')}
+        </p>
+      )}
+      <button className="btn" disabled={sent} onClick={() => actions.say(lang === 'zh' ? '周回顾' : 'retro').then(() => setSent(true))}>
+        <Icon name="spark" size={13} /> {t.retroWrite}
+      </button>
+      {sent && <span className="muted small"> → {t.workspace}</span>}
+    </>
+  );
+}
+
 function Heatmap({ runs }: { runs: State['runs'] }) {
   const t = useT();
   const lang = useLang();
@@ -779,6 +838,7 @@ export function UsagePage({ state }: { state: State }) {
       </div>
       <h2>{t.activity}</h2>
       <Heatmap runs={state.runs} />
+      <RetroPanel />
       <h2>{t.byAgent}</h2>
       <table className="table">
         <thead>
@@ -855,6 +915,72 @@ function CopyLine({ text }: { text: string }) {
         <Icon name="copy" size={13} /> {done ? t.copied : t.copy}
       </button>
     </div>
+  );
+}
+
+function MachinesPanel({ state }: { state: State }) {
+  const t = useT();
+  const lang = useLang();
+  const [name, setName] = useState('');
+  const [cap, setCap] = useState(2);
+  const [made, setMade] = useState<{ id: string; key: string } | null>(null);
+  const { error, guard } = useError();
+  const hub = state.settings.publicUrl?.replace(/\/$/, '') || 'http://localhost:4747';
+  const appDir = state.mcpPath.replace(/\/mcp\/server\.js$/, '');
+  return (
+    <>
+      <h2>{t.machines}</h2>
+      <p className="muted small">{t.machinesSub}</p>
+      {state.workers.map((w) => (
+        <div key={w.id} className="setting">
+          <span className="inline-row" style={{ gap: 8 }}>
+            <span className={`status-dot ${w.online ? 'ok' : ''}`} />
+            <strong>{w.name}</strong>
+            <span className="muted small">
+              {w.online ? t.online : t.machineOffline}
+              {w.host ? ` · ${w.host}` : ''}
+              {w.runtimes?.length ? ` · ${w.runtimes.join(', ')}` : ''}
+              {w.running || w.queued ? ` · ${w.running} ▶ ${w.queued} …` : ''}
+              {!w.online && w.lastSeen ? ` · ${ago(w.lastSeen, lang)}` : ''}
+            </span>
+          </span>
+          <span className="inline-row" style={{ gap: 6 }}>
+            {t.capacity}
+            <input type="number" min={1} max={20} defaultValue={w.capacity} onBlur={(e) => actions.updateWorker(w.id, Number(e.target.value))} style={{ width: 60 }} />
+            <button className="icon-btn" title={t.delete} onClick={guard(() => actions.deleteWorker(w.id))}>
+              <Icon name="trash" size={14} />
+            </button>
+          </span>
+        </div>
+      ))}
+      <form
+        className="channel-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          guard(async () => {
+            setMade(await actions.addWorker(name.trim(), cap));
+            setName('');
+          })();
+        }}
+      >
+        <input placeholder={t.machineName} value={name} onChange={(e) => setName(e.target.value)} />
+        <input type="number" min={1} max={20} value={cap} onChange={(e) => setCap(Number(e.target.value))} style={{ maxWidth: 80, minWidth: 0 }} />
+        <button className="btn primary" disabled={!/^[\w.-]+$/.test(name.trim())}>
+          <Icon name="plus" size={13} /> {t.addMachine}
+        </button>
+      </form>
+      {error && <div className="error-line">{error}</div>}
+      {made && (
+        <div className="row-card key-card">
+          <strong>{t.keyOnce}</strong>
+          <span className="small muted">{t.runCmd}</span>
+          <CopyLine text={`node worker/worker.js --hub ${hub} --key ${made.key}`} />
+          <span className="tiny muted">
+            {t.hubHint} ({appDir})
+          </span>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -1010,6 +1136,7 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
         </div>
 
         <ChannelsPanel state={state} />
+        <MachinesPanel state={state} />
 
         <h2>{t.runtimes}</h2>
         {state.runtimes.map((r) => (

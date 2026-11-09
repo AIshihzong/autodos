@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
-export type Phase = 'todo' | 'queued' | 'planning' | 'confirm' | 'building' | 'asking' | 'review' | 'done' | 'failed' | 'closed';
-export interface Message { id: string; role: 'user' | 'agent' | 'system' | 'event'; text: string; at: string; agentId?: string; kind?: string; error?: boolean; durationMs?: number; pending?: boolean }
+export type Phase = 'todo' | 'queued' | 'planning' | 'confirm' | 'building' | 'asking' | 'review' | 'merging' | 'done' | 'failed' | 'closed';
+export interface Message { hidden?: boolean; id: string; role: 'user' | 'agent' | 'system' | 'event'; text: string; at: string; agentId?: string; kind?: string; error?: boolean; durationMs?: number; pending?: boolean }
 export interface Todo {
   id: string; number: number; title: string; description: string; labels: string[]; projectId: string | null; agentId: string | null;
   phase: Phase; mode: 'plan' | 'run'; plan: string; planApproved: boolean; messages: Message[]; live: string; runtime?: string;
@@ -20,7 +20,9 @@ export interface Rule {
 export interface Source { id: string; name: string; kind: 'webhook' | 'github' | 'github-poll'; repo?: string; everyMinutes?: number; lastPollAt?: string; lastError?: string | null; createdAt: string; hasKey: boolean }
 export interface EventRec { id: string; source: string; sourceName: string; type: string; title: string; url?: string; at: string; todoIds: string[] }
 export interface Channel { id: string; name: string; kind: string; url: string; enabled: boolean; hasSecret: boolean; lastError?: string | null; lastSentAt?: string }
-export interface Agent { id: string; name: string; role: string; runtime: string; model: string; color: string }
+export interface Agent { id: string; name: string; role: string; runtime: string; model: string; color: string; machine?: string }
+export interface Worker { id: string; name: string; capacity: number; online: boolean; running: number; queued: number; lastSeen?: string; host?: string; runtimes?: string[] }
+export interface Retro { days: number; created: number; done: number; open: number; runs: number; failedRuns: number; agentMs: number; usd: number; unpricedRuns: number; tokens: number; reworkRate: number; checksFirstPass: number | null; findings: { high: number; medium: number; low: number }; conflicts: number; medianLeadMs: number | null; reworked: { number: number; title: string; rounds: number }[]; failures: { text: string; count: number }[] }
 export interface Project { id: string; name: string; path: string; git?: boolean; checks?: string[]; memory?: { decisions: MemoryItem[]; declined: MemoryItem[] } }
 export interface Schedule { id: string; title: string; description: string; projectId?: string | null; agentId?: string | null; everyMinutes: number; enabled: boolean; mode: 'plan' | 'run'; nextAt?: string; lastAt?: string }
 export interface ChiefMessage { id: string; role: 'user' | 'chief'; text: string; at: string; todoIds?: string[]; error?: boolean; topicId?: string }
@@ -32,7 +34,7 @@ export interface Runtime { id: string; name: string; available: boolean; version
 export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean; verify: boolean; verifyAttempts: number; reviewer: string; reviewAutoFix: boolean; budgetMinutes: number; budgetUsd: number; publicUrl?: string }
 export interface State {
   settings: Settings; projects: Project[]; agents: Agent[]; todos: Todo[]; chief: ChiefMessage[]; chiefBusy: boolean; topics: Topic[]; mcpPath: string;
-  rules: Rule[]; sources: Source[]; events: EventRec[]; channels: Channel[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;
+  workers: Worker[]; rules: Rule[]; sources: Source[]; events: EventRec[]; channels: Channel[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;
 }
 
 // The desktop app passes its server address in the URL hash; the web build talks to its own origin.
@@ -160,6 +162,10 @@ export const actions = {
   updateChannel: (id: string, patch: Partial<Channel>) => api('PATCH', `/channels/${id}`, patch),
   testChannel: (id: string) => api('POST', `/channels/${id}/test`, {}),
   deleteChannel: (id: string) => api('DELETE', `/channels/${id}`),
+  addWorker: (name: string, capacity: number) => api<{ id: string; key: string }>('POST', '/workers', { name, capacity }),
+  updateWorker: (id: string, capacity: number) => api('PATCH', `/workers/${id}`, { capacity }),
+  deleteWorker: (id: string) => api('DELETE', `/workers/${id}`),
+  retro: (days = 7) => api<Retro>('GET', `/retro?days=${days}`),
   save: (kind: 'agents' | 'projects' | 'schedules', item: any) => (item.id ? api('PATCH', `/${kind}/${item.id}`, item) : api('POST', `/${kind}`, item)),
   remove: (kind: 'agents' | 'projects' | 'schedules', id: string) => api('DELETE', `/${kind}/${id}`),
   checkPath: (path: string) => api<{ exists: boolean; git: boolean }>('GET', `/check-path?path=${encodeURIComponent(path)}`),
@@ -168,7 +174,7 @@ export const actions = {
 
 export const COLUMNS: { key: string; phases: Phase[]; drop: Phase; dot: string }[] = [
   { key: 'backlog', phases: ['todo'], drop: 'todo', dot: 'var(--c-gray)' },
-  { key: 'progress', phases: ['queued', 'planning', 'building'], drop: 'queued', dot: 'var(--c-blue)' },
+  { key: 'progress', phases: ['queued', 'planning', 'building', 'merging'], drop: 'queued', dot: 'var(--c-blue)' },
   { key: 'needs', phases: ['confirm', 'asking', 'review', 'failed'], drop: 'review', dot: 'var(--c-amber)' },
   { key: 'done', phases: ['done', 'closed'], drop: 'done', dot: 'var(--c-green)' },
 ];

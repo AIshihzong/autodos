@@ -3,6 +3,7 @@ import { id, now } from './store.js';
 import { runtimes, resolveRuntime } from './runtimes.js';
 import { memoryBlock } from './quality.js';
 import { nextRun } from './rules.js';
+import { retroStats, retroText } from './retro.js';
 
 const zh = (s) => /[一-鿿]/.test(s);
 
@@ -159,9 +160,10 @@ export class Chief {
           say(`#${t.number}: ${e.message}`);
         }
       }
-      return say(cn ? `✅ 已完成 ${done.join('、')}。` : `✅ Completed ${done.join(', ')}.`);
+      return say(cn ? `✅ 已处理 ${done.join('、')}：有分支的进入合并队列，逐个在最新代码上检查后合并。` : `✅ ${done.join(', ')}: branches are in the merge queue and land one by one after checks pass on the latest code.`);
     }
     if (/^(status|progress|what'?s going on|进度|状态)\??$/i.test(text.trim())) return say(this.#status(cn));
+    if (/^(weekly )?retro(spective)?\b|^(周回顾|每周回顾|回顾|复盘)/i.test(text.trim())) return say(await this.#retro(cn));
 
     this.busy = true;
     this.store.changed();
@@ -231,6 +233,26 @@ Answer with JSON only, no prose and no code fence:
       this.say(`(${runtimeId} could not plan this, falling back to a simple split: ${e.message.slice(0, 160)})`);
     }
     return isChat(text) ? { todos: [] } : { todos: splitRequest(text) };
+  }
+
+  async #retro(cn) {
+    const d = this.store.data;
+    const stats = retroStats(d, 7);
+    const plain = retroText(stats, cn);
+    const runtimeId = resolveRuntime(d.settings.chiefRuntime);
+    if (runtimeId === 'demo') return plain;
+    this.busy = true;
+    this.store.changed();
+    try {
+      const prompt = `You are the lead of a small team of AI coding agents. Write a short weekly retro for the person, in ${cn ? 'Chinese' : 'English'}: what shipped, where work bounced back and why, what to change next week (2-3 concrete suggestions, e.g. a project check to add, a decision to record in project memory, an agent role to adjust). Plain text, under 200 words, no headings. Use only these numbers:\n${JSON.stringify(stats)}`;
+      const res = await runtimes[runtimeId].run({ prompt, kind: 'chief', cwd: this.store.dir, settings: d.settings });
+      return `${plain}\n\n${res.text.trim()}`;
+    } catch {
+      return plain;
+    } finally {
+      this.busy = false;
+      this.store.changed();
+    }
   }
 
   #intro(cn) {

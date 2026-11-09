@@ -14,7 +14,8 @@
     "mcp": "node mcp/server.js",
     "test": "node --test server/*.test.js",
     "typecheck": "tsc --noEmit -p web",
-    "check:desktop": "vite build && CREWBOARD_SMOKE=../checks/desktop.png electron ."
+    "check:desktop": "vite build && CREWBOARD_SMOKE=../checks/desktop.png electron .",
+    "worker": "node worker/worker.js"
   },
   "dependencies": {},
   "devDependencies": {
@@ -34,6 +35,8 @@
     "files": [
       "desktop/**",
       "server/**",
+      "worker/**",
+      "mcp/**",
       "dist/**",
       "package.json"
     ],

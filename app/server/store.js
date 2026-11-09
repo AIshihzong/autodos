@@ -26,6 +26,7 @@ export function defaultData() {
       verifyAttempts: 2,
       reviewer: 'auto',
       reviewAutoFix: true,
+      mergeAutoResolve: true,
       budgetMinutes: 30,
       budgetUsd: 3,
     },

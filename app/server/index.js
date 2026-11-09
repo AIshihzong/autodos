@@ -12,6 +12,8 @@ import { isGitRepo, git } from './git.js';
 import { detectChecks } from './quality.js';
 import { Rules, hashKey, newKey, fromGitHub, verifyGitHub, nextRun } from './rules.js';
 import { attachChannels, send, checkUrl, CHANNEL_KINDS } from './channels.js';
+import { Workers } from './workers.js';
+import { retroStats } from './retro.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(here, '..', 'dist');
@@ -45,6 +47,8 @@ export function createApp({ dataDir } = {}) {
   runner.on('delta', (todoId, text) => broadcast('delta', { todoId, text }));
 
   const rules = new Rules(store, runner, newTodo);
+  const workers = new Workers(store);
+  runner.workers = workers;
   attachChannels(store, runner);
 
   const snapshot = () => {
@@ -58,6 +62,7 @@ export function createApp({ dataDir } = {}) {
       topics: d.topics,
       mcpPath: path.join(here, '..', 'mcp', 'server.js'),
       chiefBusy: chief.busy,
+      workers: workers.list(),
       rules: d.rules,
       sources: d.sources.map(({ keyHash, secret, seen, ...s }) => ({ ...s, hasKey: !!(keyHash || secret) })),
       events: d.events.slice(-100),
@@ -109,6 +114,7 @@ export function createApp({ dataDir } = {}) {
 
     if (method === 'GET' && res === 'state') return snapshot();
     if (method === 'GET' && res === 'runtimes') return detectRuntimes(true);
+    if (method === 'GET' && res === 'retro') return retroStats(store.data, Math.max(1, Math.min(90, Number(url.searchParams.get('days')) || 7)));
     if (method === 'GET' && res === 'check-path') {
       const dir = url.searchParams.get('path') || '';
       return { exists: fs.existsSync(dir) && fs.statSync(dir).isDirectory(), git: await isGitRepo(dir) };
@@ -319,6 +325,31 @@ export function createApp({ dataDir } = {}) {
         return { ok: true };
       }
     }
+    if (res === 'workers') {
+      const d = store.data;
+      if (method === 'POST' && !rid) {
+        const name = String(body.name || '').trim().slice(0, 40);
+        if (!/^[\w.-]+$/.test(name)) throw new HttpError(400, 'Name the machine with letters, digits, "-" or "."');
+        if (d.workers.some((w) => w.id === name)) throw new HttpError(400, 'A machine with that name exists');
+        const key = newKey();
+        d.workers.push({ id: name, name, keyHash: hashKey(key), capacity: Math.max(1, Number(body.capacity) || 2), createdAt: now() });
+        store.changed();
+        return { id: name, key };
+      }
+      const w = workers.get(rid);
+      if (!w) throw new HttpError(404, 'No such machine');
+      if (method === 'PATCH') {
+        if (body.capacity) w.capacity = Math.max(1, Math.min(20, Number(body.capacity)));
+        store.changed();
+        return { ok: true };
+      }
+      if (method === 'DELETE') {
+        d.workers = d.workers.filter((x) => x !== w);
+        for (const a of d.agents) if (a.machine === w.id) a.machine = '';
+        store.changed();
+        return { ok: true };
+      }
+    }
     if (res === 'channels') {
       const d = store.data;
       if (method === 'POST' && rid && sub === 'test') {
@@ -416,8 +447,44 @@ export function createApp({ dataDir } = {}) {
     return reply(200, rules.ingest(src, ev));
   }
 
+  /** Remote machines: key-authenticated, so (like /hooks) reachable through a tunnel. */
+  async function workerApi(req, res, url) {
+    const reply = (status, obj) => (res.writeHead(status, { 'Content-Type': 'application/json' }), res.end(JSON.stringify(obj)));
+    const w = workers.auth(req.headers.authorization);
+    if (!w) return reply(401, { error: 'Bad machine key' });
+    if (req.method !== 'POST') return reply(405, { error: 'POST only' });
+    let raw = '';
+    for await (const c of req) {
+      raw += c;
+      if (raw.length > 2_000_000) return reply(413, { error: 'Too large' });
+    }
+    let body = {};
+    try {
+      body = raw ? JSON.parse(raw) : {};
+    } catch {
+      return reply(400, { error: 'Body must be JSON' });
+    }
+    const m = url.pathname.match(/^\/workers\/(poll|jobs\/([\w-]+)\/(progress|done))$/);
+    if (!m) return reply(404, { error: 'Not found' });
+    if (m[1] === 'poll') {
+      let gone = false;
+      req.on('close', () => (gone = true));
+      const out = await workers.poll(w, body, Math.min(25_000, Number(url.searchParams.get('wait')) || 25_000));
+      // The worker hung up while we held the request: put the job back for its next poll.
+      if (gone && out.job) {
+        const rec = workers.jobs.get(out.job.id);
+        if (rec) rec.status = 'queued';
+        return;
+      }
+      return reply(200, out);
+    }
+    if (m[3] === 'progress') return reply(200, workers.progress(w, m[2], body.text));
+    return reply(200, workers.done(w, m[2], body));
+  }
+
   async function handler(req, res) {
     const url = new URL(req.url, 'http://localhost');
+    if (url.pathname.startsWith('/workers/')) return workerApi(req, res, url).catch((e) => (res.writeHead(500), res.end(JSON.stringify({ error: e.message }))));
     const hookMatch = url.pathname.match(/^\/hooks\/([\w-]+)$/);
     if (hookMatch) return hook(req, res, hookMatch[1]).catch((e) => (res.writeHead(500), res.end(JSON.stringify({ error: e.message }))));
     // DNS-rebinding guard: the API answers only to loopback host names.
