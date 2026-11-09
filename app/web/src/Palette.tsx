@@ -4,9 +4,11 @@ import { PhaseBadge } from './Board';
 import { useT } from './i18n';
 import { Icon } from './icons';
 
-export type Page = 'workspace' | 'agents' | 'projects' | 'schedules' | 'usage' | 'settings';
+export type Page = 'inbox' | 'workspace' | 'chat' | 'agents' | 'projects' | 'schedules' | 'usage' | 'settings';
 export const PAGES: { key: Page; icon: string }[] = [
-  { key: 'workspace', icon: 'board' },
+  { key: 'inbox', icon: 'inbox' },
+  { key: 'workspace', icon: 'work' },
+  { key: 'chat', icon: 'chat' },
   { key: 'agents', icon: 'agents' },
   { key: 'projects', icon: 'folder' },
   { key: 'schedules', icon: 'clock' },
@@ -21,7 +23,7 @@ export function Palette({ state, onClose, onOpen, onGo }: { state: State; onClos
 
   const items = useMemo(() => {
     const s = q.trim().toLowerCase();
-    const pages = PAGES.filter((p) => !s || t[p.key].toLowerCase().includes(s) || p.key.includes(s)).map((p) => ({ kind: 'page' as const, key: p.key, label: t[p.key], icon: p.icon }));
+    const pages = PAGES.filter((p) => !s || String((t as any)[p.key] || p.key).toLowerCase().includes(s) || p.key.includes(s)).map((p) => ({ kind: 'page' as const, key: p.key, label: String((t as any)[p.key] || p.key), icon: p.icon }));
     const todos = state.todos
       .filter((x) => !s || `#${x.number} ${x.title}`.toLowerCase().includes(s))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))

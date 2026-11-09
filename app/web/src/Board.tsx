@@ -8,12 +8,56 @@ export function PhaseBadge({ phase }: { phase: Phase }) {
   return <span className={`phase phase-${phase}`}>{t[`ph_${phase}` as keyof Dict]}</span>;
 }
 
+/** A short key per todo, like an issue tracker: the project's initials and the number. */
+export function todoKey(todo: Todo, state: State) {
+  const name = state.projects.find((p) => p.id === todo.projectId)?.name || '';
+  const prefix = (name.replace(/[^A-Za-z0-9]/g, '').slice(0, 4) || 'CB').toUpperCase();
+  return `${prefix}-${todo.number}`;
+}
+
+/** Column / status glyph: dashed = not started, half = moving, ring = needs you, check = done. */
+export function StatusIcon({ phase, size = 14 }: { phase: Phase | 'backlog' | 'progress' | 'needs'; size?: number }) {
+  const kind = ['todo', 'backlog'].includes(phase) ? 'backlog' : ['queued', 'planning', 'building', 'merging', 'shipping', 'progress'].includes(phase) ? 'progress' : ['done'].includes(phase) ? 'done' : phase === 'closed' ? 'closed' : phase === 'failed' ? 'failed' : 'needs';
+  const r = 6;
+  return (
+    <svg className={`status-icon si-${kind}`} width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+      {kind === 'backlog' && <circle cx="8" cy="8" r={r} fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2 2.2" />}
+      {kind === 'progress' && (
+        <>
+          <circle cx="8" cy="8" r={r} fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <path d={`M8 8 L8 ${8 - r + 2.5} A${r - 2.5} ${r - 2.5} 0 0 1 8 ${8 + r - 2.5} Z`} fill="currentColor" />
+        </>
+      )}
+      {kind === 'needs' && (
+        <>
+          <circle cx="8" cy="8" r={r} fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <circle cx="8" cy="8" r="2.4" fill="currentColor" />
+        </>
+      )}
+      {kind === 'failed' && (
+        <>
+          <circle cx="8" cy="8" r={r + 0.75} fill="currentColor" />
+          <path d="M8 4.8v3.6M8 10.6v.2" stroke="var(--panel)" strokeWidth="1.6" strokeLinecap="round" />
+        </>
+      )}
+      {kind === 'done' && (
+        <>
+          <circle cx="8" cy="8" r={r + 0.75} fill="currentColor" />
+          <path d="M5.3 8.2l1.8 1.8 3.6-3.8" fill="none" stroke="var(--panel)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </>
+      )}
+      {kind === 'closed' && <circle cx="8" cy="8" r={r} fill="none" stroke="currentColor" strokeWidth="1.5" />}
+    </svg>
+  );
+}
+
 function Card({ todo, state, onOpen }: { todo: Todo; state: State; onOpen: (id: string) => void }) {
   const lang = useLang();
   const t = useT();
   const agent = state.agents.find((a) => a.id === todo.agentId);
-  const project = state.projects.find((p) => p.id === todo.projectId);
-  const running = todo.phase === 'planning' || todo.phase === 'building';
+  const running = ['planning', 'building'].includes(todo.phase) || !!todo.stage;
+  const attention = !['todo', 'done', 'closed'].includes(todo.phase);
+  const flagged = todo.phase === 'review' && ((todo.checks && !todo.checks.passed) || todo.review?.findings.some((f) => !(f as any).fixed && f.severity !== 'low'));
   return (
     <article
       className={`card ${running ? 'running' : ''}`}
@@ -23,33 +67,34 @@ function Card({ todo, state, onOpen }: { todo: Todo; state: State; onOpen: (id: 
       onClick={() => onOpen(todo.id)}
       onKeyDown={(e) => e.key === 'Enter' && onOpen(todo.id)}
     >
-      <div className="card-title">{todo.title}</div>
-      <div className="card-meta">
-        <span className="num">#{todo.number}</span>
-        {todo.stage ? (
-          <span className="phase phase-building">{t[`stage_${todo.stage}` as keyof Dict]}</span>
-        ) : (
-          !['todo', 'done'].includes(todo.phase) && <PhaseBadge phase={todo.phase} />
-        )}
-        {todo.phase === 'review' && todo.checks && <span className={`label ${todo.checks.passed ? 'label-infra' : 'label-bug'}`}>{todo.checks.passed ? '✓' : '✗'} {t.checks}</span>}
-        {todo.phase === 'review' && todo.review && todo.review.findings.some((f) => !f.fixed && f.severity !== 'low') && <span className="label label-bug">AI ⚠</span>}
-        <span className="grow" />
-        <Avatar name={agent?.name} color={agent?.color} size={18} />
+      <div className="card-key">
+        <span>{todoKey(todo, state)}</span>
+        {todo.pr && <Icon name="branch" size={12} />}
+        {flagged && <span className="flag" title={t.checks}>!</span>}
       </div>
-
+      <div className="card-title">{todo.title}</div>
+      {attention && (
+        <div className="card-foot">
+          <Avatar name={agent?.name} color={agent?.color} size={18} />
+          <span className="ellipsis">{agent?.name}</span>
+          <span className="grow" />
+          <span className="muted">{todo.stage ? t[`stage_${todo.stage}` as keyof Dict] : todo.phase === 'asking' || todo.phase === 'failed' ? t[`ph_${todo.phase}` as keyof Dict] : ago(todo.updatedAt, lang)}</span>
+        </div>
+      )}
       {running && <div className="progress-bar" />}
     </article>
   );
 }
 
-export function Board({ state, filter, projectId, onOpen }: { state: State; filter: string; projectId: string | null; onOpen: (id: string) => void }) {
+export function Board({ state, filter, projectId, onOpen, only, onCreate }: { state: State; filter: string; projectId: string | null; onOpen: (id: string) => void; only?: (t: Todo) => boolean; onCreate?: () => void }) {
   const t = useT();
   const [over, setOver] = useState<string | null>(null);
   const [error, setError] = useState('');
   const q = filter.trim().toLowerCase();
   const todos = state.todos
     .filter((x) => !projectId || x.projectId === projectId)
-    .filter((x) => !q || `#${x.number} ${x.title} ${x.labels.join(' ')} ${state.agents.find((a) => a.id === x.agentId)?.name || ''}`.toLowerCase().includes(q))
+    .filter((x) => !only || only(x))
+    .filter((x) => !q || `${todoKey(x, state)} ${x.title} ${x.labels.join(' ')} ${state.agents.find((a) => a.id === x.agentId)?.name || ''}`.toLowerCase().includes(q))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const weekAgo = Date.now() - 7 * 864e5;
 
@@ -79,7 +124,7 @@ export function Board({ state, filter, projectId, onOpen }: { state: State; filt
           return (
             <section
               key={col.key}
-              className={`column ${over === col.key ? 'over' : ''}`}
+              className={`column col-${col.key} ${over === col.key ? 'over' : ''}`}
               onDragOver={(e) => {
                 e.preventDefault();
                 setOver(col.key);
@@ -88,9 +133,15 @@ export function Board({ state, filter, projectId, onOpen }: { state: State; filt
               onDrop={(e) => drop(col, e.dataTransfer.getData('text/todo'))}
             >
               <header>
-                <span className="dot" style={{ background: col.dot }} />
+                <StatusIcon phase={col.key as any} />
                 <span>{t[`col_${col.key}` as keyof Dict]}</span>
                 <span className="count">{items.length}</span>
+                <span className="grow" />
+                {col.key === 'backlog' && onCreate && (
+                  <button className="icon-btn small" title={t.newTodo} onClick={onCreate}>
+                    <Icon name="plus" size={15} />
+                  </button>
+                )}
               </header>
               <div className="cards">
                 {items.map((x) => (
