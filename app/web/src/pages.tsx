@@ -112,7 +112,7 @@ export function AgentsPage({ state }: { state: State }) {
 function ProjectDetail({ project, state, onBack }: { project: Project; state: State; onBack: () => void }) {
   const t = useT();
   const lang = useLang();
-  const [tab, setTab] = useState<'files' | 'history'>('files');
+  const [tab, setTab] = useState<'files' | 'history' | 'checks' | 'memory'>('files');
   const [dir, setDir] = useState('');
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [file, setFile] = useState<{ path: string; text: string; binary: boolean; truncated: boolean } | null>(null);
@@ -140,9 +140,19 @@ function ProjectDetail({ project, state, onBack }: { project: Project; state: St
         <button className={tab === 'history' ? 'on' : ''} onClick={() => setTab('history')}>
           {t.history}
         </button>
+        <button className={tab === 'checks' ? 'on' : ''} onClick={() => setTab('checks')}>
+          {t.checks} {project.checks?.length ? `· ${project.checks.length}` : ''}
+        </button>
+        <button className={tab === 'memory' ? 'on' : ''} onClick={() => setTab('memory')}>
+          {t.memory} {(project.memory?.decisions.length || 0) + (project.memory?.declined.length || 0) || ''}
+        </button>
       </div>
       {error && <div className="error-line">{error}</div>}
-      {tab === 'files' ? (
+      {tab === 'checks' ? (
+        <ChecksEditor project={project} />
+      ) : tab === 'memory' ? (
+        <MemoryEditor project={project} />
+      ) : tab === 'files' ? (
         <div className="explorer">
           <div className="file-list">
             <div className="crumbs small">
@@ -205,6 +215,82 @@ function ProjectDetail({ project, state, onBack }: { project: Project; state: St
 }
 
 const RichTextLite = ({ text }: { text: string }) => <span>{text}</span>;
+
+function ChecksEditor({ project }: { project: Project }) {
+  const t = useT();
+  const [text, setText] = useState((project.checks || []).join('\n'));
+  const { error, guard } = useError();
+  const saved = (project.checks || []).join('\n');
+  return (
+    <div className="row-card">
+      <p className="muted small" style={{ margin: 0 }}>
+        {t.checksSub}
+      </p>
+      <textarea className="checks-edit" rows={5} value={text} placeholder={'npm run lint\nnpm test'} onChange={(e) => setText(e.target.value)} />
+      <div className="row-foot">
+        {error && <span className="error-line">{error}</span>}
+        <span className="grow" />
+        <button className="btn" onClick={guard(async () => setText((await actions.detectChecks(project.id)).join('\n')))}>
+          {t.detect}
+        </button>
+        <button
+          className="btn primary"
+          disabled={text.trim() === saved.trim()}
+          onClick={guard(() => actions.save('projects', { id: project.id, checks: text.split('\n').map((x) => x.trim()).filter(Boolean) }))}
+        >
+          {t.save}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function MemoryEditor({ project }: { project: Project }) {
+  const t = useT();
+  const [draft, setDraft] = useState({ decisions: '', declined: '' });
+  const { error, guard } = useError();
+  const mem = { decisions: project.memory?.decisions || [], declined: project.memory?.declined || [] };
+  const save = (next: typeof mem) => actions.save('projects', { id: project.id, memory: next });
+  return (
+    <div>
+      <p className="muted small">{t.memorySub}</p>
+      {error && <div className="error-line">{error}</div>}
+      {(['decisions', 'declined'] as const).map((k) => (
+        <div key={k}>
+          <h2>{t[k]}</h2>
+          <div className="mem-list">
+            {mem[k].map((m, i) => (
+              <div key={i} className="mem-item">
+                <span className="grow">{m.text}</span>
+                {m.todo && <span className="num">#{m.todo}</span>}
+                <button className="icon-btn" title={t.delete} onClick={guard(() => save({ ...mem, [k]: mem[k].filter((_, j) => j !== i) }))}>
+                  <Icon name="x" size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+          <form
+            className="add-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const v = draft[k].trim();
+              if (!v) return;
+              guard(async () => {
+                await save({ ...mem, [k]: [...mem[k], { text: v, at: new Date().toISOString() }] });
+                setDraft((d) => ({ ...d, [k]: '' }));
+              })();
+            }}
+          >
+            <input value={draft[k]} placeholder={k === 'decisions' ? t.addDecision : t.addDeclined} onChange={(e) => setDraft((d) => ({ ...d, [k]: e.target.value }))} />
+            <button className="btn" disabled={!draft[k].trim()}>
+              <Icon name="plus" size={13} />
+            </button>
+          </form>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function ProjectsPage({ state }: { state: State }) {
   const t = useT();
@@ -631,6 +717,48 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
           <input type="checkbox" checked={s.planFirst} onChange={(e) => set({ planFirst: e.target.checked })} />
           <span>{t.planFirstDefault}</span>
         </label>
+
+        <h2>{t.quality}</h2>
+        <label className="setting check">
+          <input type="checkbox" checked={s.verify !== false} onChange={(e) => set({ verify: e.target.checked })} />
+          <span>
+            {t.verifySetting}
+            <small className="muted">{t.noChecks}</small>
+          </span>
+        </label>
+        <label className="setting">
+          <span>{t.verifyAttempts}</span>
+          <input type="number" min={0} max={5} value={s.verifyAttempts ?? 2} onChange={(e) => set({ verifyAttempts: Math.max(0, Math.min(5, Number(e.target.value))) })} />
+        </label>
+        <label className="setting">
+          <span>
+            {t.reviewerSetting}
+            <small className="muted">{t.reviewerHint}</small>
+          </span>
+          <select value={s.reviewer || 'auto'} onChange={(e) => set({ reviewer: e.target.value })}>
+            <option value="off">{t.reviewOff}</option>
+            <option value="auto">{t.auto}</option>
+            {state.runtimes.map((r) => (
+              <option key={r.id} value={r.id} disabled={!r.available}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="setting check">
+          <input type="checkbox" checked={s.reviewAutoFix !== false} onChange={(e) => set({ reviewAutoFix: e.target.checked })} />
+          <span>{t.reviewAutoFix}</span>
+        </label>
+        <div className="setting">
+          <span>
+            {t.budget}
+            <small className="muted">{t.budgetHint}</small>
+          </span>
+          <span className="inline-row" style={{ gap: 6 }}>
+            <input type="number" min={0} value={s.budgetMinutes ?? 30} onChange={(e) => set({ budgetMinutes: Math.max(0, Number(e.target.value)) })} /> {t.budgetMinutes}
+            <input type="number" min={0} step={0.5} value={s.budgetUsd ?? 3} onChange={(e) => set({ budgetUsd: Math.max(0, Number(e.target.value)) })} /> {t.budgetUsd}
+          </span>
+        </div>
 
         <h2>{t.runtimes}</h2>
         {state.runtimes.map((r) => (

@@ -22,6 +22,12 @@ export function defaultData() {
       useWorktrees: true,
       autoStart: true,
       planFirst: false,
+      verify: true,
+      verifyAttempts: 2,
+      reviewer: 'auto',
+      reviewAutoFix: true,
+      budgetMinutes: 30,
+      budgetUsd: 3,
     },
     projects: [],
     agents: [

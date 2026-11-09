@@ -1,6 +1,7 @@
 // The Lead: one standing conversation that turns requests into todos and reports back.
 import { id, now } from './store.js';
 import { runtimes, resolveRuntime } from './runtimes.js';
+import { memoryBlock } from './quality.js';
 
 const zh = (s) => /[一-鿿]/.test(s);
 
@@ -221,7 +222,7 @@ export class Chief {
 Team:
 ${agents}
 
-Request:
+${memoryBlock(this.store.project(projectId) || d.projects[0]) ? memoryBlock(this.store.project(projectId) || d.projects[0]) + '\n\n' : ''}Request:
 ${text}
 
 If the message is a question, a greeting or small talk rather than a piece of work, answer it briefly in "reply" and return "todos": [].

@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { id, now } from './store.js';
-import { runtimes, resolveRuntime } from './runtimes.js';
+import { runtimes, resolveRuntime, detectRuntimes } from './runtimes.js';
+import { runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock } from './quality.js';
 import { ensureWorktree, commitAll, mergeBranch, removeWorktree, diffStat, diffText } from './git.js';
 
 export const PHASES = ['todo', 'queued', 'planning', 'confirm', 'building', 'review', 'done', 'failed', 'closed'];
@@ -49,6 +50,7 @@ export class Runner extends EventEmitter {
     if (this.busy(t)) throw new Error('This todo is already queued or running');
     if (mode) t.mode = mode;
     t.error = null;
+    t.budgetFrom = now();
     this.setPhase(t, 'queued');
     this.store.changed();
     this.pump();
@@ -57,6 +59,7 @@ export class Runner extends EventEmitter {
   confirm(t) {
     if (t.phase !== 'confirm' || this.busy(t)) throw new Error('Only a todo waiting at Confirm can be confirmed');
     t.planApproved = true;
+    t.budgetFrom = now();
     this.setPhase(t, 'queued');
     this.store.changed();
     this.pump();
@@ -67,6 +70,7 @@ export class Runner extends EventEmitter {
     this.addMessage(t, 'user', text, { pending: true });
     if (!this.busy(t) && (t.phase === 'confirm' || t.phase === 'review' || t.phase === 'failed')) {
       t.revision = t.phase === 'confirm' ? 'plan' : 'build';
+      t.budgetFrom = now();
       this.setPhase(t, 'queued');
       this.pump();
     } else if (!this.busy(t) && t.phase === 'todo' && this.store.data.settings.autoStart) {
@@ -162,33 +166,17 @@ export class Runner extends EventEmitter {
     try {
       const cwd = await this.#workdir(t);
       stopped();
+      this.#armBudget(t, ctrl);
       const prompt = this.#prompt(t, agent, kind, pending, runtimeId);
-      const res = await runtimes[runtimeId].run({
-        prompt,
-        cwd,
-        kind,
-        title: t.title,
-        sessionId: runtimeId === 'claude' ? t.sessionId : null,
-        model: agent?.model,
-        signal: ctrl.signal,
-        settings: d.settings,
-        onText: (chunk) => {
-          t.live = (t.live + chunk).slice(-20000);
-          this.emit('delta', t.id, chunk);
-        },
-      });
-      stopped();
-      t.sessionId = res.sessionId || t.sessionId;
-      t.live = '';
-      this.#recordRun(t, agent, runtimeId, kind, started, res.usage, true);
+      const res = await this.#agentTurn(t, { agent, runtimeId, kind, prompt, cwd, ctrl });
+      t.revision = null;
       if (kind === 'plan') {
         t.plan = res.text;
-        t.revision = null;
         this.addMessage(t, 'agent', res.text, { agentId: agent?.id, kind: 'plan', durationMs: Date.now() - started });
         this.setPhase(t, 'confirm');
       } else {
-        t.revision = null;
         this.addMessage(t, 'agent', res.text || '(no summary)', { agentId: agent?.id, durationMs: Date.now() - started });
+        await this.#qualityGates(t, { agent, runtimeId, cwd, ctrl });
         const project = this.store.project(t.projectId);
         stopped();
         if (t.worktree && project) {
@@ -202,22 +190,173 @@ export class Runner extends EventEmitter {
       }
     } catch (e) {
       t.live = '';
-      if (ctrl.signal.aborted) {
+      t.stage = null;
+      if (ctrl.overBudget) {
+        t.error = ctrl.overBudget;
+        this.addMessage(t, 'system', ctrl.overBudget, { error: true, budget: true });
+        this.setPhase(t, 'failed');
+      } else if (ctrl.signal.aborted) {
         this.addMessage(t, 'system', 'Stopped.');
         // stop()/close() already set the phase
       } else {
-        this.#recordRun(t, agent, runtimeId, kind, started, null, false);
+        this.#recordRun(t, agent, ctrl.lastRuntime || runtimeId, kind, ctrl.lastStart || started, null, false);
         t.error = e.message;
         this.addMessage(t, 'system', e.message, { error: true });
         this.setPhase(t, 'failed');
       }
     } finally {
+      clearTimeout(ctrl.budgetTimer);
+      t.stage = null;
       if (this.running.get(t.id) === ctrl) this.running.delete(t.id);
       // A reply sent while a stopped turn was still shutting down: run it now that the todo is free.
       if (t.phase === 'todo' && t.messages.some((m) => m.pending) && d.settings.autoStart) this.setPhase(t, 'queued');
       this.store.changed();
       this.pump();
     }
+  }
+
+  /** One call to an agent runtime: streams output, records usage, enforces the budget afterwards. */
+  async #agentTurn(t, { agent, runtimeId, kind, prompt, cwd, ctrl, fresh = false, label }) {
+    const d = this.store.data;
+    const started = Date.now();
+    ctrl.lastStart = started;
+    ctrl.lastRuntime = runtimeId;
+    t.live = '';
+    const res = await runtimes[runtimeId].run({
+      prompt,
+      cwd,
+      kind,
+      title: t.title,
+      sessionId: runtimeId === 'claude' && !fresh ? t.sessionId : null,
+      model: kind === 'review' ? '' : agent?.model,
+      signal: ctrl.signal,
+      settings: d.settings,
+      onText: (chunk) => {
+        t.live = (t.live + chunk).slice(-20000);
+        this.emit('delta', t.id, chunk);
+      },
+    });
+    if (ctrl.signal.aborted) throw new Error('Stopped');
+    if (!fresh) t.sessionId = res.sessionId || t.sessionId;
+    t.live = '';
+    this.#recordRun(t, label ? { id: label } : agent, runtimeId, kind, started, res.usage, true);
+    this.#checkBudget(t, ctrl);
+    return res;
+  }
+
+  /** Spend on this todo since the person last started it. */
+  spent(t) {
+    const from = Date.parse(t.budgetFrom || t.createdAt);
+    const runs = this.store.data.runs.filter((r) => r.todoId === t.id && Date.parse(r.startedAt) >= from);
+    return { usd: runs.reduce((s, r) => s + (r.costUsd || 0), 0), ms: runs.reduce((s, r) => s + r.durationMs, 0) };
+  }
+
+  #budgetMessage(t) {
+    const s = this.store.data.settings;
+    const sp = this.spent(t);
+    return `Budget reached for this run: $${sp.usd.toFixed(2)} of $${Number(s.budgetUsd).toFixed(2)}, ${Math.round(sp.ms / 60000)} of ${s.budgetMinutes} min. Reply or Retry to give it another budget.`;
+  }
+
+  #checkBudget(t, ctrl) {
+    const s = this.store.data.settings;
+    const sp = this.spent(t);
+    if ((s.budgetUsd > 0 && sp.usd > s.budgetUsd) || (s.budgetMinutes > 0 && sp.ms > s.budgetMinutes * 60000)) {
+      ctrl.overBudget = this.#budgetMessage(t);
+      throw new Error(ctrl.overBudget);
+    }
+  }
+
+  /** Abort the running turn when the time budget runs out mid-turn. */
+  #armBudget(t, ctrl) {
+    const s = this.store.data.settings;
+    if (!(s.budgetMinutes > 0)) return;
+    const left = s.budgetMinutes * 60000 - this.spent(t).ms;
+    clearTimeout(ctrl.budgetTimer);
+    ctrl.budgetTimer = setTimeout(() => {
+      ctrl.overBudget = this.#budgetMessage(t);
+      ctrl.abort();
+    }, Math.max(1000, left));
+  }
+
+  #reviewer(builder) {
+    const s = this.store.data.settings;
+    if (!s.reviewer || s.reviewer === 'off') return null;
+    if (s.reviewer !== 'auto') return resolveRuntime(s.reviewer);
+    if (builder === 'demo') return 'demo';
+    // Prefer a different agent than the one that wrote the change.
+    const other = detectRuntimes().find((r) => r.available && r.id !== 'demo' && r.id !== builder);
+    return other ? other.id : builder;
+  }
+
+  /** Checks until green, then an independent review, before the person sees the change. */
+  async #qualityGates(t, { agent, runtimeId, cwd, ctrl }) {
+    const d = this.store.data;
+    const s = d.settings;
+    const project = this.store.project(t.projectId);
+    const commands = (project?.checks || []).filter(Boolean);
+    const stage = (x) => {
+      t.stage = x;
+      this.store.changed();
+    };
+    t.checks = null;
+    t.review = null;
+
+    const verify = async (maxFixes) => {
+      stage('verifying');
+      let results = await runChecks(cwd, commands, { signal: ctrl.signal });
+      let fixes = 0;
+      while (results.some((r) => !r.ok) && fixes < maxFixes) {
+        fixes++;
+        stage('fixing');
+        const res = await this.#agentTurn(t, { agent, runtimeId, kind: 'build', prompt: fixPrompt(results), cwd, ctrl });
+        this.addMessage(t, 'agent', res.text || '(no summary)', { agentId: agent?.id, kind: 'fix' });
+        stage('verifying');
+        results = await runChecks(cwd, commands, { signal: ctrl.signal });
+      }
+      const passed = results.every((r) => r.ok);
+      t.checks = { results, passed, fixes, at: now() };
+      this.addMessage(
+        t,
+        'system',
+        passed ? `Checks passed (${results.length}/${results.length})${fixes ? ` after ${fixes} fix round${fixes > 1 ? 's' : ''}` : ''}.` : `Checks still failing after ${fixes} fix round${fixes === 1 ? '' : 's'}: ${results.filter((r) => !r.ok).map((r) => r.command).join(', ')}.`,
+        { kind: 'checks', error: !passed },
+      );
+    };
+
+    if (s.verify !== false && commands.length) await verify(Math.max(0, Number(s.verifyAttempts) || 0));
+
+    const reviewer = this.#reviewer(runtimeId);
+    if (reviewer) {
+      let diff = '';
+      if (t.worktree && project) {
+        await commitAll(t.worktree, `#${t.number} ${t.title}`).catch(() => {});
+        diff = await diffText(project.path, t.branch).catch(() => '');
+      }
+      if (!diff && reviewer !== 'demo') {
+        this.addMessage(t, 'system', 'Skipped the AI review: there is no git diff to review (no project, a plain folder, or no changes).', { kind: 'review' });
+      } else {
+        stage('reviewing');
+        const res = await this.#agentTurn(t, { agent, runtimeId: reviewer, kind: 'review', prompt: reviewPrompt(t, diff || '(no changes)'), cwd, ctrl, fresh: true, label: `reviewer:${reviewer}` });
+        const parsed = parseReview(res.text) || { summary: res.text.slice(0, 600), findings: [] };
+        const auto = s.reviewAutoFix !== false ? parsed.findings.filter((f) => f.fix === 'auto' && f.severity !== 'low') : [];
+        if (auto.length) {
+          stage('fixing');
+          const fix = await this.#agentTurn(t, { agent, runtimeId, kind: 'build', prompt: reviewFixPrompt(auto), cwd, ctrl });
+          this.addMessage(t, 'agent', fix.text || '(no summary)', { agentId: agent?.id, kind: 'fix' });
+          auto.forEach((f) => (f.fixed = true));
+          if (s.verify !== false && commands.length) await verify(1);
+        }
+        t.review = { reviewer, summary: parsed.summary, findings: parsed.findings, at: now() };
+        const open = parsed.findings.filter((f) => !f.fixed && f.severity !== 'low').length;
+        this.addMessage(
+          t,
+          'system',
+          `${reviewer} reviewed the change: ${parsed.findings.length} finding${parsed.findings.length === 1 ? '' : 's'}${auto.length ? `, ${auto.length} fixed automatically` : ''}${open ? `, ${open} for you to decide` : ''}.`,
+          { kind: 'review', error: open > 0 },
+        );
+      }
+    }
+    t.stage = null;
   }
 
   async #workdir(t) {
@@ -258,7 +397,7 @@ export class Runner extends EventEmitter {
       .slice(-8)
       .map((m) => `${m.role === 'user' ? 'Person' : 'You'}: ${m.text}`)
       .join('\n\n');
-    const parts = [who, task];
+    const parts = [who, task, memoryBlock(this.store.project(t.projectId))];
     if (history && runtimeId !== 'claude') parts.push(`Conversation so far:\n${history}`);
     if (kind === 'plan') {
       parts.push(notes ? `Feedback on the plan:\n${notes}` : '');

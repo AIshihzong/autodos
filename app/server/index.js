@@ -8,6 +8,7 @@ import { Runner, PHASES } from './runner.js';
 import { Chief, newTodo, pickAgent, labelsFor } from './chief.js';
 import { detectRuntimes } from './runtimes.js';
 import { isGitRepo, git } from './git.js';
+import { detectChecks } from './quality.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(here, '..', 'dist');
@@ -158,6 +159,7 @@ export function createApp({ dataDir } = {}) {
         if (p !== root && !p.startsWith(root + path.sep)) throw new HttpError(400, 'Path is outside the project');
         return p;
       };
+      if (sub === 'detect-checks') return detectChecks(root);
       if (sub === 'files') {
         const dir = inside(url.searchParams.get('dir') || '');
         return fs

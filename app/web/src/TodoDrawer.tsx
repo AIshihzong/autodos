@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { actions, ago, duration, State, useLive } from './api';
+import { actions, ago, duration, State, Todo, useLive } from './api';
 import { PhaseBadge } from './Board';
 import { RichText } from './Chat';
-import { useLang, useT } from './i18n';
+import { Dict, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
 
 /** Unified diff, one collapsible block per file. */
@@ -41,6 +41,69 @@ function DiffView({ diff }: { diff: string }) {
   );
 }
 
+/** What the quality gates found: check results and the AI review. */
+function Quality({ todo }: { todo: Todo }) {
+  const t = useT();
+  const [openOut, setOpenOut] = useState<number | null>(null);
+  if (!todo.checks && !todo.review) return null;
+  return (
+    <div className="quality">
+      {todo.checks && (
+        <div className="q-block">
+          <div className={`q-head ${todo.checks.passed ? 'ok' : 'bad'}`}>
+            <Icon name={todo.checks.passed ? 'check' : 'x'} size={14} />
+            <strong>{todo.checks.passed ? t.checksPassed : t.checksFailed}</strong>
+            {todo.checks.fixes > 0 && (
+              <span className="muted small">
+                · {todo.checks.fixes} {t.fixRounds}
+              </span>
+            )}
+          </div>
+          {todo.checks.results.map((r, i) => (
+            <div key={i} className="q-row">
+              <button className="q-cmd" onClick={() => setOpenOut(openOut === i ? null : i)}>
+                <span className={r.ok ? 'ok-dot' : 'bad-dot'} />
+                <code>{r.command}</code>
+                <span className="muted small grow-right">{duration(r.durationMs)}</span>
+              </button>
+              {openOut === i && <pre className="live-out">{r.output || '(no output)'}</pre>}
+            </div>
+          ))}
+        </div>
+      )}
+      {todo.review && (
+        <div className="q-block">
+          <div className="q-head">
+            <Icon name="spark" size={14} />
+            <strong>{t.aiReview}</strong>
+            <span className="muted small">
+              · {t.reviewedBy} {todo.review.reviewer}
+            </span>
+          </div>
+          {todo.review.summary && <p className="small q-summary">{todo.review.summary}</p>}
+          {todo.review.findings.length === 0 && <p className="muted small">{t.noFindings}</p>}
+          {todo.review.findings.map((f, i) => (
+            <div key={i} className={`finding sev-${f.severity} ${f.fixed ? 'fixed' : ''}`}>
+              <div className="finding-head">
+                <span className={`sev sev-${f.severity}`}>{f.severity}</span>
+                <strong className="grow">{f.title}</strong>
+                {f.fixed && <span className="label label-infra">{t.autoFixed}</span>}
+              </div>
+              {f.file && (
+                <div className="mono tiny muted">
+                  {f.file}
+                  {f.line ? `:${f.line}` : ''}
+                </div>
+              )}
+              {f.detail && <div className="small">{f.detail}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** A rotating tip while an agent works. */
 function Tip() {
   const t = useT();
@@ -66,6 +129,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
   const [error, setError] = useState('');
   const [title, setTitle] = useState(todo?.title || '');
   const [tab, setTab] = useState<'thread' | 'changes'>('thread');
+  const [note, setNote] = useState('');
   const list = useRef<HTMLDivElement>(null);
 
   useEffect(() => setTitle(todo?.title || ''), [todo?.id, todo?.title]);
@@ -80,6 +144,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
 
   if (!todo) return null;
   const agent = state.agents.find((a) => a.id === todo.agentId);
+  const project = state.projects.find((p) => p.id === todo.projectId);
   const running = todo.phase === 'planning' || todo.phase === 'building';
 
   const run = async (fn: () => Promise<unknown>) => {
@@ -104,6 +169,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
         <header className="drawer-head">
           <span className="num">#{todo.number}</span>
           <PhaseBadge phase={todo.phase} />
+          {todo.stage && <span className="phase phase-building">{t[`stage_${todo.stage}` as keyof Dict]}</span>}
           <span className="grow" />
           <button className="icon-btn" title={t.delete} onClick={() => confirm(`${t.delete} #${todo.number}?`) && run(async () => (await actions.deleteTodo(todo.id), onClose()))}>
             <Icon name="trash" size={15} />
@@ -233,6 +299,12 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
                 <div className="msg-body">
                   <RichText text={m.text} state={state} onOpen={onOpen} />
                 </div>
+                {m.role === 'user' && project && (
+                  <div className="remember">
+                    <button onClick={() => run(async () => (await actions.remember(project, 'decisions', m.text, todo.number), setNote(t.remembered)))}>{t.saveDecision}</button>
+                    <button onClick={() => run(async () => (await actions.remember(project, 'declined', m.text, todo.number), setNote(t.remembered)))}>{t.saveDeclined}</button>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -248,6 +320,8 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
               <Tip />
             </div>
           )}
+          {!running && <Quality todo={todo} />}
+          {note && <div className="muted small">{note}</div>}
           {todo.diffStat && todo.phase === 'review' && (
             <div className="msg system">
               <div className="msg-head">

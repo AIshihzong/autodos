@@ -205,3 +205,42 @@ test('a question to the lead gets an answer, not a todo', async () => {
   assert.match(reply.text, /主管/);
   assert.equal((await call('GET', '/state')).body.todos.length, before);
 });
+
+test('quality gates: failing check triggers a fix round, then the reviewer runs', async () => {
+  const repo = path.join(tmp, 'repo-q');
+  fs.mkdirSync(repo);
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: repo }).toString();
+  g('init', '-q');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a');
+  g('add', '.');
+  g('commit', '-qm', 'init');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  // Fails the first time, passes after: stands in for a test the agent's fix turns green.
+  await call('PATCH', `/projects/${p.id}`, { checks: ["if [ -f .fixed ]; then echo ok; else touch .fixed; echo 'FAIL: expected 2'; exit 1; fi"], memory: { decisions: [{ text: 'Use tabs' }], declined: [] } });
+  const { body: t } = await call('POST', '/todos', { title: 'Quality todo', projectId: p.id, start: true });
+  await waitFor(async () => (await phaseOf(t.number)) === 'review', 30000);
+  const done = (await call('GET', `/todos/${t.number}`)).body;
+  assert.equal(done.checks.passed, true);
+  assert.equal(done.checks.fixes, 1);
+  assert.equal(done.review.reviewer, 'demo');
+  assert.ok(done.messages.some((m) => m.kind === 'fix'));
+  assert.ok(done.messages.some((m) => m.kind === 'review'));
+  assert.ok(srv.store.data.runs.some((r) => r.todoId === t.id && r.kind === 'review'));
+});
+
+test('budget: a todo that runs past its time budget stops and says why', async () => {
+  await call('PATCH', '/settings', { budgetMinutes: 0.01 });
+  const { body: t } = await call('POST', '/todos', { title: 'Too slow', projectId: null, start: true });
+  await waitFor(async () => (await phaseOf(t.number)) === 'failed', 15000);
+  const after = (await call('GET', `/todos/${t.number}`)).body;
+  assert.match(after.error, /Budget reached/);
+  await call('PATCH', '/settings', { budgetMinutes: 30 });
+});
+
+test('detect-checks suggests commands from package.json', async () => {
+  const dir = path.join(tmp, 'node-app');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test', lint: 'eslint .', build: 'vite build' } }));
+  const { body: p } = await call('POST', '/projects', { path: dir });
+  assert.deepEqual((await call('GET', `/projects/${p.id}/detect-checks`)).body, ['npm run lint', 'npm test']);
+});

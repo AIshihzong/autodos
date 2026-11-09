@@ -97,7 +97,7 @@ function spawnLines(bin, args, { cwd, signal, onLine, onStderr }) {
 const claude = {
   async run({ prompt, cwd, kind, sessionId, model, signal, onText, settings }) {
     const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
-    const permission = kind === 'plan' || kind === 'chief' ? 'plan' : settings.claudePermissionMode || 'acceptEdits';
+    const permission = ['plan', 'chief', 'review'].includes(kind) ? 'plan' : settings.claudePermissionMode || 'acceptEdits';
     args.push('--permission-mode', permission);
     if (sessionId) args.push('--resume', sessionId);
     if (model) args.push('--model', model);
@@ -153,7 +153,7 @@ const codex = {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crewboard-codex-'));
     const out = path.join(tmp, 'last-message.txt');
     const args = ['exec', '--skip-git-repo-check', '--output-last-message', out];
-    if (kind === 'plan' || kind === 'chief') args.push('--sandbox', 'read-only');
+    if (['plan', 'chief', 'review'].includes(kind)) args.push('--sandbox', 'read-only');
     // `codex exec` never stops to ask; workspace-write lets it edit the todo's folder. (--full-auto was removed in newer Codex.)
     else args.push('--sandbox', 'workspace-write');
     if (model) args.push('-m', model);
@@ -187,6 +187,8 @@ const demo = {
         ? [`Plan for “${title}”:`, '1. Read the relevant files and find where this belongs.', '2. Make the change in small, reviewable steps.', '3. Add or update a test that covers it.', '4. Run the checks and summarize what changed.']
         : kind === 'chief'
           ? ['{}']
+          : kind === 'review'
+            ? ['{"summary": "Simulated review: no problems found.", "findings": []}']
           : [`› Read project files`, `› Edit 2 files`, `› Run tests (all passing)`, `Done: “${title}”. This is a simulated run, so no files were changed. Install Claude Code or Codex and switch the agent's runtime to run it for real.`];
     let text = '';
     for (const l of lines) {

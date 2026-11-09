@@ -5,10 +5,14 @@ export interface Message { id: string; role: 'user' | 'agent' | 'system'; text: 
 export interface Todo {
   id: string; number: number; title: string; description: string; labels: string[]; projectId: string | null; agentId: string | null;
   phase: Phase; mode: 'plan' | 'run'; plan: string; planApproved: boolean; messages: Message[]; live: string; runtime?: string;
-  worktree?: string | null; branch?: string; diffStat?: string; diff?: string; error?: string | null; createdAt: string; updatedAt: string; scheduleId?: string | null;
+  worktree?: string | null; branch?: string; diffStat?: string; diff?: string; stage?: 'verifying' | 'fixing' | 'reviewing' | null;
+  checks?: { results: CheckResult[]; passed: boolean; fixes: number; at: string } | null; review?: { reviewer: string; summary: string; findings: Finding[]; at: string } | null; error?: string | null; createdAt: string; updatedAt: string; scheduleId?: string | null;
 }
+export interface CheckResult { command: string; ok: boolean; code: number; durationMs: number; output: string }
+export interface Finding { severity: 'high' | 'medium' | 'low'; file: string; line: number; title: string; detail: string; fix: 'auto' | 'ask'; fixed?: boolean }
+export interface MemoryItem { text: string; at: string; todo?: number }
 export interface Agent { id: string; name: string; role: string; runtime: string; model: string; color: string }
-export interface Project { id: string; name: string; path: string; git?: boolean }
+export interface Project { id: string; name: string; path: string; git?: boolean; checks?: string[]; memory?: { decisions: MemoryItem[]; declined: MemoryItem[] } }
 export interface Schedule { id: string; title: string; description: string; projectId?: string | null; agentId?: string | null; everyMinutes: number; enabled: boolean; mode: 'plan' | 'run'; nextAt?: string; lastAt?: string }
 export interface ChiefMessage { id: string; role: 'user' | 'chief'; text: string; at: string; todoIds?: string[]; error?: boolean; topicId?: string }
 export interface Topic { id: string; title: string; archived: boolean; createdAt: string; updatedAt: string }
@@ -16,7 +20,7 @@ export interface FileEntry { name: string; dir: boolean; path: string }
 export interface Commit { hash: string; author: string; date: string; subject: string }
 export interface Run { id: string; todoId: string; number: number; agentId?: string; runtime: string; kind: string; ok: boolean; startedAt: string; durationMs: number; inputTokens: number; outputTokens: number; costUsd: number }
 export interface Runtime { id: string; name: string; available: boolean; version: string }
-export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean }
+export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean; verify: boolean; verifyAttempts: number; reviewer: string; reviewAutoFix: boolean; budgetMinutes: number; budgetUsd: number }
 export interface State {
   settings: Settings; projects: Project[]; agents: Agent[]; todos: Todo[]; chief: ChiefMessage[]; chiefBusy: boolean; topics: Topic[]; mcpPath: string;
   schedules: Schedule[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;
@@ -127,6 +131,12 @@ export const actions = {
   deleteTopic: (id: string) => api('DELETE', `/topics/${id}`),
   projectFiles: (id: string, dir = '') => api<FileEntry[]>('GET', `/projects/${id}/files?dir=${encodeURIComponent(dir)}`),
   projectFile: (id: string, path: string) => api<{ path: string; size: number; binary: boolean; truncated: boolean; text: string }>('GET', `/projects/${id}/file?path=${encodeURIComponent(path)}`),
+  detectChecks: (id: string) => api<string[]>('GET', `/projects/${id}/detect-checks`),
+  remember: async (project: Project, kind: 'decisions' | 'declined', text: string, todo?: number) => {
+    const memory = { decisions: [...(project.memory?.decisions || [])], declined: [...(project.memory?.declined || [])] };
+    if (!memory[kind].some((m) => m.text === text)) memory[kind].push({ text, at: new Date().toISOString(), todo });
+    return api('PATCH', `/projects/${project.id}`, { memory });
+  },
   projectHistory: (id: string) => api<Commit[]>('GET', `/projects/${id}/history`),
   createTodo: (t: Partial<Todo> & { start?: boolean }) => api<Todo>('POST', '/todos', t),
   updateTodo: (id: string, patch: Partial<Todo>) => api('PATCH', `/todos/${id}`, patch),

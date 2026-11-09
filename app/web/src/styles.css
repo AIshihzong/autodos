@@ -382,3 +382,29 @@ body.desktop button, body.desktop input, body.desktop select, body.desktop texta
 .tip strong { color: var(--accent); font-weight: 600; }
 .modal.guide { gap: 6px; max-height: 85vh; overflow: auto; }
 .modal.guide p { margin: 2px 0 10px; }
+
+/* ---------- quality gates ---------- */
+.quality { display: flex; flex-direction: column; gap: 10px; }
+.q-block { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.q-head { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.q-head.ok { color: var(--c-green); }
+.q-head.bad { color: var(--danger); }
+.q-cmd { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: 0; padding: 3px 0; text-align: left; }
+.ok-dot, .bad-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--c-green); }
+.bad-dot { background: var(--danger); }
+.q-row .live-out { margin-left: 0; }
+.q-summary { margin: 0; }
+.finding { border-left: 3px solid var(--line-strong); padding: 4px 0 4px 10px; display: flex; flex-direction: column; gap: 2px; }
+.finding.sev-high { border-left-color: var(--danger); }
+.finding.sev-medium { border-left-color: var(--c-amber); }
+.finding.fixed { opacity: 0.65; }
+.finding-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.sev { font-size: 10px; text-transform: uppercase; font-weight: 700; letter-spacing: 0.04em; padding: 0 5px; border-radius: 4px; background: var(--panel-2); color: var(--muted); }
+.sev.sev-high { color: var(--danger); }
+.sev.sev-medium { color: var(--c-amber); }
+.remember { display: flex; gap: 10px; justify-content: flex-end; }
+.remember button { background: none; border: 0; padding: 0; font-size: 11px; color: var(--muted); }
+.remember button:hover { color: var(--accent); }
+.mem-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.mem-item { display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+.checks-edit { width: 100%; font-family: var(--mono); font-size: 12px; }

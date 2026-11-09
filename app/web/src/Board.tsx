@@ -10,6 +10,7 @@ export function PhaseBadge({ phase }: { phase: Phase }) {
 
 function Card({ todo, state, onOpen }: { todo: Todo; state: State; onOpen: (id: string) => void }) {
   const lang = useLang();
+  const t = useT();
   const agent = state.agents.find((a) => a.id === todo.agentId);
   const project = state.projects.find((p) => p.id === todo.projectId);
   const running = todo.phase === 'planning' || todo.phase === 'building';
@@ -30,7 +31,13 @@ function Card({ todo, state, onOpen }: { todo: Todo; state: State; onOpen: (id: 
             {l}
           </span>
         ))}
-        {!['todo', 'done'].includes(todo.phase) && <PhaseBadge phase={todo.phase} />}
+        {todo.stage ? (
+          <span className="phase phase-building">{t[`stage_${todo.stage}` as keyof Dict]}</span>
+        ) : (
+          !['todo', 'done'].includes(todo.phase) && <PhaseBadge phase={todo.phase} />
+        )}
+        {todo.phase === 'review' && todo.checks && <span className={`label ${todo.checks.passed ? 'label-infra' : 'label-bug'}`}>{todo.checks.passed ? '✓' : '✗'} {t.checks}</span>}
+        {todo.phase === 'review' && todo.review && todo.review.findings.some((f) => !f.fixed && f.severity !== 'low') && <span className="label label-bug">AI ⚠</span>}
       </div>
       <div className="card-foot">
         <span className="muted small">
