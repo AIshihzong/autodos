@@ -648,3 +648,16 @@ select.chip-select { width: auto; height: 28px; padding: 0 26px 0 10px; border-r
   .settings-nav .subnav-item { flex: none; white-space: nowrap; height: 32px; }
   .page-head { flex-direction: row; align-items: center; }
 }
+
+/* ---------- Codex UI review fixes ---------- */
+.compose-title:focus-visible, .compose-desc:focus-visible, .sheet-title:focus-visible, .title-input:focus-visible, .ghost-input:focus-visible { box-shadow: inset 0 -2px 0 var(--accent) !important; background: var(--hover) !important; border-radius: var(--r-1); }
+.chip-input { width: 140px; height: 28px !important; padding: 0 10px; border-radius: 14px; font-size: 13px; }
+@media (max-width: 760px) {
+  .tl-row { grid-template-columns: 28px minmax(0, 1fr) auto; }
+  .tl-row .chip, .tl-row .tl-doing { display: none; }
+  .tl-row .tl-machine { display: flex; }
+  .tl-row.simple, .tl-row.rule-row { grid-template-columns: 1fr auto; }
+  .usage-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .usage-nums { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s-2); text-align: left; }
+  .usage-nums span:nth-child(n + 3) { display: inline; }
+}

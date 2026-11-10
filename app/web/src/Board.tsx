@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { actions, ago, COLUMNS, Phase, State, Todo } from './api';
 import { Dict, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
+import { useDialog } from './ui';
 
 export function PhaseBadge({ phase }: { phase: Phase }) {
   const t = useT();
@@ -174,8 +175,10 @@ export function NewTodo({ state, projectId, onClose, onCreated }: { state: State
     agentId: '',
     projectId: projectId || state.projects[0]?.id || '',
     mode: state.settings.planFirst ? 'plan' : 'run',
+    labels: '',
     start: true,
   });
+  const ref = useDialog<HTMLFormElement>(onClose);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (k: string, v: any) => setForm((f) => ({ ...f, [k]: v }));
@@ -183,7 +186,8 @@ export function NewTodo({ state, projectId, onClose, onCreated }: { state: State
     if (!form.title.trim() || busy) return;
     setBusy(true);
     try {
-      const todo = await actions.createTodo({ title: form.title, description: form.description, agentId: form.agentId || undefined, projectId: form.projectId || null, mode: form.mode as 'plan' | 'run', start: form.start } as any);
+      const labels = form.labels.split(/[,，\s]+/).filter(Boolean);
+      const todo = await actions.createTodo({ title: form.title, description: form.description, agentId: form.agentId || undefined, projectId: form.projectId || null, labels, mode: form.mode as 'plan' | 'run', start: form.start } as any);
       onCreated(todo.id);
     } catch (e: any) {
       setError(e.message);
@@ -193,8 +197,12 @@ export function NewTodo({ state, projectId, onClose, onCreated }: { state: State
   };
   // Compose like an issue tracker: a big title, a quiet description, properties as a row of chips.
   return (
-    <div className="modal-back top" role="dialog" aria-modal="true" aria-label={t.newTodo} onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+    <div className="modal-back top" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <form
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.newTodo}
         className="modal compose"
         onSubmit={(e) => {
           e.preventDefault();
@@ -235,6 +243,7 @@ export function NewTodo({ state, projectId, onClose, onCreated }: { state: State
             <option value="run">{t.runNow}</option>
             <option value="plan">{t.planFirst}</option>
           </select>
+          <input className="chip-input" aria-label={t.labels} placeholder={`${t.labels}…`} value={form.labels} onChange={(e) => set('labels', e.target.value)} />
         </div>
         {error && (
           <div className="error-line" role="alert">

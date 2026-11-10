@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { actions, ago, duration, State, Todo, useLive } from './api';
 import { PhaseBadge, todoKey } from './Board';
 import { RichText } from './Chat';
+import { useDialog } from './ui';
 import { Dict, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
 
@@ -307,11 +308,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
   useEffect(() => {
     list.current?.scrollTo({ top: list.current.scrollHeight });
   }, [todo?.messages.length, live]);
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
+  const dialogRef = useDialog<HTMLElement>(onClose);
 
   if (!todo) return null;
   const agent = state.agents.find((a) => a.id === todo.agentId);
@@ -341,7 +338,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
 
   return (
     <div className="drawer-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className="drawer" role="dialog" aria-label={todo.title}>
+      <aside ref={dialogRef} className="drawer" role="dialog" aria-modal="true" aria-label={todo.title}>
         <header className="drawer-head">
           <span className="num">{todoKey(todo, state)}</span>
           <PhaseBadge phase={todo.phase} />
@@ -350,7 +347,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
           <button className="icon-btn" title={t.delete} onClick={() => confirm(`${t.delete} #${todo.number}?`) && run(async () => (await actions.deleteTodo(todo.id), onClose()))}>
             <Icon name="trash" size={15} />
           </button>
-          <button className="icon-btn" onClick={onClose} aria-label="Close">
+          <button className="icon-btn" onClick={onClose} aria-label={t.closeSheet}>
             <Icon name="x" size={16} />
           </button>
         </header>

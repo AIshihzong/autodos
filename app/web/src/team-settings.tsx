@@ -5,7 +5,7 @@ import { todoKey } from './Board';
 import { Lang, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
 import { CopyLine, FONT_SIZES, RuntimeSelect, useError } from './pages';
-import { Group, Num, Row, Switch } from './ui';
+import { Group, Num, Row, Sheet, Switch } from './ui';
 
 // ---------- Team ----------
 
@@ -37,79 +37,84 @@ function MemberSheet({ agent, state, onClose }: { agent: Agent; state: State; on
   const lang = useLang();
   const [a, setA] = useState(agent);
   const { error, guard } = useError();
+  const pending = useRef<Partial<Agent>>({});
   const timer = useRef<ReturnType<typeof setTimeout>>();
-  useEffect(() => setA(agent), [agent.id]);
-  const change = (patch: Partial<Agent>, now = false) => {
-    const next = { ...a, ...patch };
-    setA(next);
+  const chain = useRef<Promise<unknown>>(Promise.resolve());
+  // Send only what changed since the last save, in order, so a slow save can't undo a newer edit.
+  const flush = () => {
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => guard(() => actions.save('agents', next))(), now ? 0 : 500);
+    const patch = pending.current;
+    pending.current = {};
+    if (!Object.keys(patch).length) return;
+    chain.current = chain.current.then(() => guard(() => actions.save('agents', { id: agent.id, ...patch }))());
   };
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
+  const change = (patch: Partial<Agent>, now = false) => {
+    setA((x) => ({ ...x, ...patch }));
+    pending.current = { ...pending.current, ...patch };
+    clearTimeout(timer.current);
+    if (now) flush();
+    else timer.current = setTimeout(flush, 500);
+  };
+  const close = () => (flush(), onClose());
+  useEffect(() => () => flush(), []); // closing or switching members saves what's left
   const recent = state.todos.filter((x) => x.agentId === agent.id).sort((x, y) => y.updatedAt.localeCompare(x.updatedAt)).slice(0, 5);
   return (
-    <div className="drawer-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className="drawer sheet" role="dialog" aria-label={a.name}>
-        <header className="sheet-head">
+    <Sheet
+      title={a.name}
+      onClose={close}
+      head={
+        <>
           <label className="color-pick" title={t.color}>
             <input type="color" value={a.color} onChange={(e) => change({ color: e.target.value })} aria-label={t.color} />
             <Avatar name={a.name} color={a.color} size={40} />
           </label>
           <input className="sheet-title" value={a.name} aria-label={t.name} onChange={(e) => change({ name: e.target.value })} />
-          <button className="icon-btn" onClick={onClose} aria-label={t.closeSheet}>
-            <Icon name="x" size={16} />
-          </button>
-        </header>
-        <div className="sheet-body">
-          <Group>
-            <div className="g-row stack">
-              <label className="g-label" htmlFor="m-role">
-                <span>{t.role}</span>
-              </label>
-              <textarea id="m-role" rows={2} value={a.role} onChange={(e) => change({ role: e.target.value })} />
-            </div>
-            <Row label={t.runtime}>
-              <RuntimeSelect value={a.runtime} state={state} machine={a.machine} onChange={(v) => change({ runtime: v }, true)} />
-            </Row>
-            <Row label={t.model}>
-              <input value={a.model} placeholder={t.modelHint} onChange={(e) => change({ model: e.target.value })} aria-label={t.model} />
-            </Row>
-            <Row label={t.machine}>
-              <select value={a.machine || ''} onChange={(e) => change({ machine: e.target.value }, true)} aria-label={t.machine}>
-                <option value="">{t.thisMac}</option>
-                {state.workers.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
-              </select>
-            </Row>
-          </Group>
-          {recent.length > 0 && (
-            <Group title={t.recentWork}>
-              {recent.map((x: Todo) => (
-                <div key={x.id} className="g-row">
-                  <span className="g-label">
-                    <span className="ellipsis">
-                      <span className="num">{todoKey(x, state)}</span> {x.title}
-                    </span>
-                  </span>
-                  <span className="g-control muted small">{ago(x.updatedAt, lang)}</span>
-                </div>
-              ))}
-            </Group>
-          )}
-          {error && <div className="error-line">{error}</div>}
-          <button className="btn ghost danger" onClick={guard(async () => (await actions.remove('agents', agent.id), onClose()))}>
-            <Icon name="trash" size={14} /> {t.removeMember}
-          </button>
+        </>
+      }
+    >
+      <Group>
+        <div className="g-row stack">
+          <label className="g-label" htmlFor="m-role">
+            <span>{t.role}</span>
+          </label>
+          <textarea id="m-role" rows={2} value={a.role} onChange={(e) => change({ role: e.target.value })} />
         </div>
-      </aside>
-    </div>
+        <Row label={t.runtime}>
+          <RuntimeSelect value={a.runtime} state={state} machine={a.machine} onChange={(v) => change({ runtime: v }, true)} />
+        </Row>
+        <Row label={t.model}>
+          <input value={a.model} placeholder={t.modelHint} onChange={(e) => change({ model: e.target.value })} aria-label={t.model} />
+        </Row>
+        <Row label={t.machine}>
+          <select value={a.machine || ''} onChange={(e) => change({ machine: e.target.value }, true)} aria-label={t.machine}>
+            <option value="">{t.thisMac}</option>
+            {state.workers.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+        </Row>
+      </Group>
+      {recent.length > 0 && (
+        <Group title={t.recentWork}>
+          {recent.map((x: Todo) => (
+            <div key={x.id} className="g-row">
+              <span className="g-label">
+                <span className="ellipsis">
+                  <span className="num">{todoKey(x, state)}</span> {x.title}
+                </span>
+              </span>
+              <span className="g-control muted small">{ago(x.updatedAt, lang)}</span>
+            </div>
+          ))}
+        </Group>
+      )}
+      {error && <div className="error-line">{error}</div>}
+      <button className="btn ghost danger" onClick={guard(async () => (clearTimeout(timer.current), (pending.current = {}), await actions.remove('agents', agent.id), onClose()))}>
+        <Icon name="trash" size={14} /> {t.removeMember}
+      </button>
+    </Sheet>
   );
 }
 
@@ -134,7 +139,7 @@ function Members({ state, open, setOpen }: { state: State; open: string | null; 
           </button>
         ))}
       </div>
-      {agent && <MemberSheet agent={agent} state={state} onClose={() => setOpen(null)} />}
+      {agent && <MemberSheet key={agent.id} agent={agent} state={state} onClose={() => setOpen(null)} />}
     </>
   );
 }

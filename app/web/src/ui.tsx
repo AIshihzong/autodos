@@ -1,7 +1,51 @@
 // The few building blocks every page uses, so pages look alike: page head, tabs, grouped rows,
 // switches, number fields, side sheets, list rows and empty states.
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
+import { useT } from './i18n';
 import { Icon } from './icons';
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Keep keyboard focus inside a dialog while it is open, close it on Escape, and give focus back
+ * to whatever opened it when it closes.
+ */
+export function useDialog<T extends HTMLElement>(onClose: () => void) {
+  const ref = useRef<T>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    const box = ref.current;
+    if (box && !box.contains(document.activeElement)) {
+      const auto = box.querySelector<HTMLElement>('[autofocus]') || box.querySelector<HTMLElement>(FOCUSABLE);
+      auto?.focus();
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (!ref.current) return;
+      // Only the top-most dialog reacts.
+      const dialogs = document.querySelectorAll('[aria-modal="true"]');
+      if (dialogs[dialogs.length - 1] !== ref.current) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close.current();
+      } else if (e.key === 'Tab') {
+        const items = [...ref.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+        if (!items.length) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) (e.preventDefault(), last.focus());
+        else if (!e.shiftKey && document.activeElement === last) (e.preventDefault(), first.focus());
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      if (opener && document.contains(opener)) opener.focus();
+    };
+  }, []);
+  return ref;
+}
 
 export function PageHead({ title, children, crumb }: { title: string; children?: React.ReactNode; crumb?: React.ReactNode }) {
   return (
@@ -73,18 +117,15 @@ export function Num({ value, min, max, step = 1, onChange, unit, label }: { valu
 
 /** A panel that slides in from the right; Escape or a click outside closes it. */
 export function Sheet({ title, onClose, children, head, wide = false }: { title: string; onClose: () => void; children: React.ReactNode; head?: React.ReactNode; wide?: boolean }) {
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
+  const t = useT();
+  const ref = useDialog<HTMLElement>(onClose);
   return (
     <div className="drawer-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className={`drawer sheet ${wide ? 'wide' : ''}`} role="dialog" aria-label={title}>
+      <aside ref={ref} className={`drawer sheet ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <header className="sheet-head">
           {head || <h2 className="sheet-h">{title}</h2>}
           <span className="grow" />
-          <button className="icon-btn" onClick={onClose} aria-label="Close">
+          <button className="icon-btn" onClick={onClose} aria-label={t.closeSheet}>
             <Icon name="x" size={16} />
           </button>
         </header>

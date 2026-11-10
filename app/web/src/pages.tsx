@@ -642,7 +642,7 @@ export function SchedulesPage({ state }: { state: State }) {
           </div>
         ))}
 
-      {editing && <RuleSheet rule={editing} state={state} onClose={() => setEditing(null)} />}
+      {editing && <RuleSheet key={editing.id || 'new'} rule={editing} state={state} onClose={() => setEditing(null)} />}
       {addingSource && <SourceSheet state={state} onClose={() => setAddingSource(false)} />}
     </div>
   );

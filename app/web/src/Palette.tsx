@@ -3,6 +3,7 @@ import { State } from './api';
 import { PhaseBadge, todoKey } from './Board';
 import { useT } from './i18n';
 import { Icon } from './icons';
+import { useDialog } from './ui';
 
 export type Page = 'inbox' | 'workspace' | 'chat' | 'agents' | 'projects' | 'schedules' | 'usage' | 'settings';
 export const PAGES: { key: Page; icon: string }[] = [
@@ -20,6 +21,7 @@ export function Palette({ state, onClose, onOpen, onGo }: { state: State; onClos
   const t = useT();
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
+  const ref = useDialog<HTMLDivElement>(onClose);
 
   const items = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -44,7 +46,7 @@ export function Palette({ state, onClose, onOpen, onGo }: { state: State; onClos
 
   return (
     <div className="modal-back top" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="palette">
+      <div ref={ref} className="palette" role="dialog" aria-modal="true" aria-label={t.search}>
         <div className="palette-input">
           <Icon name="search" />
           <input
