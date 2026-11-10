@@ -614,7 +614,12 @@ test('Feishu: a request becomes a thread with a todo card, buttons decide, threa
     disconnect: async () => {},
   };
   const fs_ = srv.feishu;
-  srv.store.data.feishu = { appId: 'cli_test', appSecret: 'secret', ownerOpenId: 'ou_owner', chatId: 'oc_group' };
+  srv.store.data.feishu = { appId: 'cli_test', appSecret: 'secret', ownerOpenId: 'ou_owner', chatId: '' };
+  fake.getChatInfo = async () => ({ name: 'Dev group' });
+  fake.updatePolicy = () => {};
+  // Before a group is bound, nobody but the owner can claim one.
+  await fs_.onMessage({ messageId: 'om_x', chatId: 'oc_other', chatType: 'group', senderId: 'ou_x', content: 'hi', mentions: [], mentionedBot: true, createTime: Date.now() });
+  assert.equal(srv.store.data.feishu.chatId, '');
   fs_.channel = fake;
   fs_.status = 'on';
   await call('PATCH', '/settings', { planFirst: true, autoStart: true });
@@ -626,6 +631,9 @@ test('Feishu: a request becomes a thread with a todo card, buttons decide, threa
   await fs_.onMessage({ messageId: 'om_chat', chatId: 'oc_group', chatType: 'group', senderId: 'ou_x', content: '午饭吃什么', mentions: [], mentionedBot: false, createTime: Date.now() });
   assert.equal(srv.store.data.topics.some((x) => x.feishu?.rootId === 'om_chat'), false);
   await fs_.onMessage({ messageId: 'om_req', chatId: 'oc_group', chatType: 'group', senderId: 'ou_owner', content: '@_user_1 加一个关于页面', mentions: [], mentionedBot: true, createTime: Date.now() });
+  assert.equal(srv.store.data.feishu.chatId, 'oc_group', "the owner's first @mention binds the group");
+  await fs_.onMessage({ messageId: 'om_y', chatId: 'oc_other', chatType: 'group', senderId: 'ou_owner', content: 'hi', mentions: [], mentionedBot: true, createTime: Date.now() });
+  assert.equal(srv.store.data.topics.some((x) => x.feishu?.rootId === 'om_y'), false, 'other groups are ignored');
   const topic = srv.store.data.topics.find((x) => x.feishu?.rootId === 'om_req');
   assert.ok(topic, 'the request got its own topic');
   const todo = await waitFor(() => srv.store.data.todos.find((x) => x.topicId === topic.id && x.phase === 'confirm'));

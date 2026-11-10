@@ -152,6 +152,8 @@ export class FeishuLink {
       cardAction: (e) => this.onCard(e).catch((err) => this.#fail(err)),
       botAdded: (e) => this.onAdded(e).catch((err) => this.#fail(err)),
       error: (e) => this.#fail(e),
+      // Kept in ~/.crewboard/desktop.log (ids only, never message text) to see why a message was not handled.
+      reject: (e) => console.log(`[feishu] rejected ${e.reason} chat=${e.chatId}`),
       reconnecting: () => this.channel === ch && ((this.status = 'connecting'), this.#changed()),
       reconnected: () => this.channel === ch && ((this.status = 'on'), (this.error = ''), this.#changed()),
     });
@@ -173,9 +175,10 @@ export class FeishuLink {
   /** Only the owner may DM the bot; in groups, only the bound group. */
   #policy() {
     const c = this.cfg || {};
-    // An empty allowlist would let every group in; until a group is bound, none is.
-    // Mentions are checked here instead of by the SDK, so plain replies inside a request thread still arrive.
-    return { dmMode: 'allowlist', dmAllowlist: c.ownerOpenId ? [c.ownerOpenId] : ['ou_none'], groupAllowlist: c.chatId ? [c.chatId] : ['oc_none'], requireMention: false };
+    // Until a group is bound every group reaches onMessage, which only lets the owner's @mention through
+    // (and binds that group); the "bot added" event is not always delivered, so it cannot be relied on.
+    // Mentions are checked there too, so plain replies inside a request thread still arrive.
+    return { dmMode: 'allowlist', dmAllowlist: c.ownerOpenId ? [c.ownerOpenId] : ['ou_none'], groupAllowlist: c.chatId ? [c.chatId] : [], requireMention: false };
   }
 
   async unbind() {
@@ -202,20 +205,36 @@ export class FeishuLink {
   async onAdded(e) {
     const c = this.cfg;
     // The first group the owner adds the bot to becomes its group.
-    if (!c || (c.ownerOpenId && e.operator.openId !== c.ownerOpenId)) return;
-    c.chatId = e.chatId;
-    c.chatName = (await this.channel.getChatInfo(e.chatId).catch(() => null))?.name || '';
+    if (!c || c.chatId || (c.ownerOpenId && e.operator.openId !== c.ownerOpenId)) return;
+    await this.#bindGroup(e.chatId);
+  }
+
+  async #bindGroup(chatId) {
+    const c = this.cfg;
+    c.chatId = chatId;
+    c.chatName = (await this.channel.getChatInfo(chatId).catch(() => null))?.name || '';
     this.channel.updatePolicy(this.#policy());
+    this.store.flush();
     this.#changed();
-    await this.channel.send(e.chatId, { markdown: '大家好，我是 Crewboard 🤖\n在群里 **@我 + 需求** 就会建任务，进度和结果都会回复在那条消息的话题里；在话题里接着回复，就是继续或返工。' });
+    await this.channel.send(chatId, { markdown: '大家好，我是 Crewboard 🤖\n在群里 **@我 + 需求** 就会建任务，进度和结果都会回复在那条消息的话题里；在话题里接着回复，就是继续或返工。' });
   }
 
   async onMessage(m) {
+    console.log(`[feishu] message ${m.chatType} chat=${m.chatId} mentioned=${!!m.mentionedBot} thread=${m.rootId || '-'}`);
     const text = String(m.content || '').replace(/@_user_\d+/g, '').trim();
     if (!text) return;
     const d = this.store.data;
     const owner = this.cfg?.ownerOpenId;
     const canApprove = !!owner && m.senderId === owner;
+    if (m.chatType === 'group') {
+      const bound = this.cfg?.chatId;
+      if (bound && m.chatId !== bound) return;
+      // No group yet: the owner @-mentioning the bot in a group makes it the bot's group.
+      if (!bound) {
+        if (!canApprove || !m.mentionedBot) return;
+        await this.#bindGroup(m.chatId);
+      }
+    }
     const root = m.rootId || m.threadId || null;
     // A message in an existing request thread.
     const topic = root && d.topics.find((x) => x.feishu && (x.feishu.rootId === root || (m.threadId && x.feishu.threadId === m.threadId)));
