@@ -88,6 +88,7 @@ export class Chief {
     this.store = store;
     this.runner = runner;
     this.busy = false;
+    this.listeners = []; // called with every message the lead says (Feishu forwards them)
     runner.on('phase', (t, from) => this.#onPhase(t, from));
   }
 
@@ -110,6 +111,7 @@ export class Chief {
     this.store.data.chief.push(m);
     if (this.store.data.chief.length > 2000) this.store.data.chief.splice(0, 200);
     this.store.changed();
+    for (const f of this.listeners) f(m);
     return m;
   }
 

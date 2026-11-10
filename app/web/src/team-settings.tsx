@@ -7,6 +7,7 @@ import { Avatar, Icon } from './icons';
 import { CopyLine, FONT_SIZES, RuntimeSelect, useError } from './pages';
 import { Group, Num, Row, Sheet, Switch } from './ui';
 import { CheckMark, SetupSection } from './setup';
+import { FeishuSection } from './feishu';
 
 // ---------- Team ----------
 
@@ -296,9 +297,10 @@ export function TeamPage({ state }: { state: State }) {
 
 // ---------- Settings ----------
 
-type Section = 'setup' | 'general' | 'agents' | 'quality' | 'notifications' | 'appearance' | 'integrations';
+type Section = 'setup' | 'feishu' | 'general' | 'agents' | 'quality' | 'notifications' | 'appearance' | 'integrations';
 const SECTIONS: { key: Section; icon: string }[] = [
   { key: 'setup', icon: 'bolt' },
+  { key: 'feishu', icon: 'chat' },
   { key: 'general', icon: 'gear' },
   { key: 'agents', icon: 'agents' },
   { key: 'quality', icon: 'check' },
@@ -400,7 +402,8 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
       <div className="settings-body">
         <h1>{t[`sec_${section}` as 'sec_general']}</h1>
 
-        {section === 'setup' && <SetupSection />}
+        {section === 'setup' && <SetupSection feishu={state.feishu} />}
+        {section === 'feishu' && <FeishuSection state={state} />}
 
         {section === 'general' && (
           <>

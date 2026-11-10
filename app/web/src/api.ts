@@ -23,6 +23,7 @@ export interface EventRec { id: string; source: string; sourceName: string; type
 export interface Channel { id: string; name: string; kind: string; url: string; enabled: boolean; hasSecret: boolean; lastError?: string | null; lastSentAt?: string }
 export interface Agent { id: string; name: string; role: string; runtime: string; model: string; color: string; machine?: string }
 export interface Worker { id: string; name: string; capacity: number; online: boolean; running: number; queued: number; lastSeen?: string; host?: string; runtimes?: string[]; doctor?: { ready: boolean; at: string; items: DoctorItem[] } }
+export interface Feishu { bound: boolean; appId: string; brand: 'feishu' | 'lark'; chatId: string; chatName: string; botName: string; status: 'off' | 'connecting' | 'on' | 'error'; error: string; pending: { url: string; expireAt: string } | null }
 export type CheckId = 'node' | 'git' | 'claude' | 'codex' | 'gh';
 export interface DoctorItem { id: CheckId; need: 'required' | 'agent' | 'optional'; ok: boolean; installed: boolean; signedIn?: boolean; version?: string; account?: string; problem?: string; fix: 'install' | 'login' | null }
 export interface FixJob { running: boolean; ok: boolean | null; log: string; command: string }
@@ -40,7 +41,7 @@ export interface Runtime { id: string; name: string; available: boolean; version
 export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean; verify: boolean; verifyAttempts: number; reviewer: string; reviewAutoFix: boolean; budgetMinutes: number; budgetUsd: number; publicUrl?: string; delegateDepth: number; delegateChildren: number; steer?: boolean }
 export interface State {
   settings: Settings; projects: Project[]; agents: Agent[]; todos: Todo[]; chief: ChiefMessage[]; chiefBusy: boolean; topics: Topic[]; mcpPath: string;
-  workers: Worker[]; pairings: { code: string; words: string[]; host: string; name: string }[]; previews: { todoId: string; url: string; ready: boolean }[]; rules: Rule[]; sources: Source[]; events: EventRec[]; channels: Channel[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;
+  workers: Worker[]; pairings: { code: string; words: string[]; host: string; name: string }[]; previews: { todoId: string; url: string; ready: boolean }[]; rules: Rule[]; sources: Source[]; events: EventRec[]; channels: Channel[]; runs: Run[]; runtimes: Runtime[]; dataDir: string; feishu: Feishu;
 }
 
 // The desktop app passes its server address in the URL hash; the web build talks to its own origin.
@@ -207,6 +208,11 @@ export const actions = {
   addChannel: (c: { kind: string; name: string; url: string; secret?: string }) => api('POST', '/channels', c),
   updateChannel: (id: string, patch: Partial<Channel>) => api('PATCH', `/channels/${id}`, patch),
   testChannel: (id: string) => api('POST', `/channels/${id}/test`, {}),
+  feishuBind: () => api('POST', '/feishu/bind', {}),
+  feishuCancel: () => api('DELETE', '/feishu/bind'),
+  feishuTest: () => api('POST', '/feishu/test', {}),
+  feishuReconnect: () => api('POST', '/feishu/reconnect', {}),
+  feishuUnbind: () => api('DELETE', '/feishu'),
   deleteChannel: (id: string) => api('DELETE', `/channels/${id}`),
   addWorker: (name: string, capacity: number) => api<{ id: string; key: string }>('POST', '/workers', { name, capacity }),
   pairWorker: () => api<{ code: string }>('POST', '/workers/pair', {}),

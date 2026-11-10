@@ -9,6 +9,7 @@ import { Runner, PHASES } from './runner.js';
 import { Chief, newTodo, pickAgent, labelsFor } from './chief.js';
 import { detectRuntimes } from './runtimes.js';
 import { diagnose, fix as fixCheck, fixJobs } from './doctor.js';
+import { FeishuLink } from './feishu.js';
 import { isGitRepo, git } from './git.js';
 import { detectChecks } from './quality.js';
 import { Rules, hashKey, newKey, fromGitHub, verifyGitHub, nextRun } from './rules.js';
@@ -34,6 +35,7 @@ export function createApp({ dataDir } = {}) {
   const store = new Store(dataDir);
   const runner = new Runner(store);
   const chief = new Chief(store, runner);
+  const feishu = new FeishuLink({ store, runner, chief, publicUrl: () => store.data.settings.publicUrl || '' });
   const clients = new Set();
 
   const broadcast = (event, data) => {
@@ -71,6 +73,7 @@ export function createApp({ dataDir } = {}) {
       topics: d.topics,
       mcpPath: path.join(here, '..', 'mcp', 'server.js'),
       chiefBusy: chief.busy,
+      feishu: feishu.view(),
       workers: workers.list(),
       pairings: workers.pairingsView(),
       previews: previews.list(),
@@ -127,6 +130,13 @@ export function createApp({ dataDir } = {}) {
 
     if (method === 'GET' && res === 'state') return snapshot();
     if (method === 'GET' && res === 'runtimes') return detectRuntimes(true);
+    if (res === 'feishu') {
+      if (method === 'POST' && rid === 'bind') return feishu.bind();
+      if (method === 'DELETE' && rid === 'bind') return (feishu.cancel(), { ok: true });
+      if (method === 'POST' && rid === 'test') return feishu.test();
+      if (method === 'POST' && rid === 'reconnect') return (await feishu.connect(), feishu.view());
+      if (method === 'DELETE' && !rid) return (await feishu.unbind(), { ok: true });
+    }
     if (method === 'GET' && res === 'doctor') return { ...(await diagnose(store.data.settings)), jobs: fixJobs() };
     if (method === 'POST' && res === 'doctor' && rid && sub === 'fix')
       // When an install finishes, look for the agents again so the board can use them at once.
@@ -641,7 +651,7 @@ export function createApp({ dataDir } = {}) {
     rules.close();
     store.flush();
   });
-  return { server, store, runner, chief, delivery, previews, workers };
+  return { server, store, runner, chief, feishu, delivery, previews, workers };
 }
 
 export function startServer({ port = Number(process.env.PORT) || 4747, host = '127.0.0.1', dataDir } = {}) {

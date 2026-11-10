@@ -1,6 +1,6 @@
 // Setup: checks that this computer has what Crewboard needs, and fixes what it can with one click.
 import { ReactNode, useState } from 'react';
-import { actions, CheckId, Doctor, DoctorItem, useDoctor } from './api';
+import { actions, CheckId, Doctor, DoctorItem, Feishu, useDoctor } from './api';
 import { useT } from './i18n';
 import { Icon } from './icons';
 import { Group } from './ui';
@@ -68,7 +68,7 @@ function CheckRow({ item, job, onFix, note: given }: { item: DoctorItem; job?: D
   );
 }
 
-export function SetupSection() {
+export function SetupSection({ feishu }: { feishu?: Feishu }) {
   const t = useT();
   const [watching, setWatching] = useState(false);
   const { doctor, checking, check, refresh } = useDoctor(watching);
@@ -122,6 +122,21 @@ export function SetupSection() {
       <Group title={t.chkBasics}>{by('required').map(row)}</Group>
       <Group title={t.chkAgents}>{by('agent').map(row)}</Group>
       <Group title={t.chkOptional}>{by('optional').map(row)}</Group>
+      {feishu && (
+        <Group title={t.sec_feishu}>
+          <div className="g-row stack check-row">
+            <div className="check-line">
+              <span className={`check-mark ${feishu.bound && feishu.status === 'on' ? 'ok' : 'off'}`}>{feishu.bound && feishu.status === 'on' && <Icon name="check" size={11} />}</span>
+              <span className="check-name">{t.fsSetupRow}</span>
+              <span className="check-detail">{feishu.bound ? (feishu.status === 'on' ? feishu.chatName || t.fsOn : t.fsError) : ''}</span>
+              <span className="grow" />
+              <a className="btn small" href="#/settings/feishu">
+                {feishu.bound ? t.settings : t.fsBind}
+              </a>
+            </div>
+          </div>
+        </Group>
+      )}
     </>
   );
 }

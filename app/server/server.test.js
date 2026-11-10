@@ -604,3 +604,53 @@ test('environment check lists each tool and only fixes known checks', async () =
   // Nothing to do for a tool that is already fine.
   assert.equal((await call('POST', '/doctor/node/fix', {})).body.kind, 'none');
 });
+
+test('Feishu: a request becomes a thread with a todo card, buttons decide, thread replies continue', async () => {
+  const sent = [];
+  const fake = {
+    send: async (to, input, opts) => (sent.push({ to, input, opts }), { messageId: `om_${sent.length}` }),
+    updateCard: async (messageId, card) => sent.push({ update: messageId, card }),
+    addReaction: async () => 'r',
+    disconnect: async () => {},
+  };
+  const fs_ = srv.feishu;
+  srv.store.data.feishu = { appId: 'cli_test', appSecret: 'secret', ownerOpenId: 'ou_owner', chatId: 'oc_group' };
+  fs_.channel = fake;
+  fs_.status = 'on';
+  await call('PATCH', '/settings', { planFirst: true, autoStart: true });
+  const view = (await call('GET', '/state')).body.feishu;
+  assert.equal(view.bound, true);
+  assert.equal(JSON.stringify(view).includes('secret'), false, 'the secret never reaches the UI');
+
+  await fs_.onMessage({ messageId: 'om_req', chatId: 'oc_group', chatType: 'group', senderId: 'ou_owner', content: '@_user_1 加一个关于页面', mentions: [], createTime: Date.now() });
+  const topic = srv.store.data.topics.find((x) => x.feishu?.rootId === 'om_req');
+  assert.ok(topic, 'the request got its own topic');
+  const todo = await waitFor(() => srv.store.data.todos.find((x) => x.topicId === topic.id && x.phase === 'confirm'));
+  const card = await waitFor(() => todo.feishu?.cardId && sent.find((x) => x.input?.card && x.opts?.replyTo === 'om_req'));
+  assert.equal(card.opts.replyInThread, true);
+  assert.equal(sent.filter((x) => x.input?.card).length, 1, 'one card per todo, then updated in place');
+  await waitFor(() => sent.some((x) => x.update === todo.feishu.cardId && JSON.stringify(x.card).includes('确认计划')));
+
+  // Someone other than the owner cannot press the button.
+  await fs_.onCard({ messageId: todo.feishu.cardId, chatId: 'oc_group', operator: { openId: 'ou_other' }, action: { value: { todo: todo.id, do: 'confirm' }, tag: 'button' } });
+  assert.equal(todo.phase, 'confirm');
+  await fs_.onCard({ messageId: todo.feishu.cardId, chatId: 'oc_group', operator: { openId: 'ou_owner' }, action: { value: { todo: todo.id, do: 'confirm' }, tag: 'button' } });
+  await waitFor(() => todo.phase === 'review');
+  await waitFor(() => sent.some((x) => x.update === todo.feishu.cardId && JSON.stringify(x.card).includes('合并')));
+
+  // A reply in the thread goes to the open todo as feedback.
+  await fs_.onMessage({ messageId: 'om_fb', chatId: 'oc_group', chatType: 'group', senderId: 'ou_owner', content: '标题再大一点', rootId: 'om_req', mentions: [], createTime: Date.now() });
+  assert.ok(todo.messages.some((m) => m.role === 'user' && m.text === '标题再大一点'));
+  await waitFor(() => todo.phase === 'review');
+  await fs_.onCard({ messageId: todo.feishu.cardId, chatId: 'oc_group', operator: { openId: 'ou_owner' }, action: { value: { todo: todo.id, do: 'done' }, tag: 'button' } });
+  await waitFor(() => todo.phase === 'done');
+
+  // "Still not fixed" after it is done: a follow-up todo in the same thread.
+  await fs_.onMessage({ messageId: 'om_again', chatId: 'oc_group', chatType: 'group', senderId: 'ou_owner', content: '还没修好', rootId: 'om_req', mentions: [], createTime: Date.now() });
+  const follow = srv.store.data.todos.find((x) => x.followUpOf === todo.id);
+  assert.ok(follow && follow.topicId === topic.id);
+  await call('PATCH', '/settings', { planFirst: false });
+  fs_.status = 'off';
+  fs_.channel = null;
+  delete srv.store.data.feishu;
+});
