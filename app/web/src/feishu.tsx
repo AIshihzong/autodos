@@ -24,6 +24,25 @@ export function FeishuSection({ state }: { state: State }) {
   const [msg, setMsg] = useState('');
   const [starting, setStarting] = useState(false);
 
+  // A scan in progress: the first binding, or a re-scan that adds permissions to the bound app.
+  const scanning = f.pending && (
+    <div className="bind-card">
+      <QR text={f.pending.url} />
+      <div className="bind-text">
+        <strong>{t.fsScan}</strong>
+        <p className="muted">{f.bound ? t.fsReauthHow : t.fsScanHow}</p>
+        <div className="inline-row">
+          <a className="btn ghost small" href={f.pending.url} target="_blank" rel="noreferrer">
+            {t.fsOpenLink}
+          </a>
+          <button className="btn ghost small" onClick={guard(() => actions.feishuCancel())}>
+            {t.cancel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   if (!f.bound) {
     return (
       <>
@@ -78,6 +97,7 @@ export function FeishuSection({ state }: { state: State }) {
   const status = { on: t.fsOn, connecting: t.fsConnecting, error: t.fsError, off: t.fsOff }[f.status];
   return (
     <>
+      {scanning}
       <Group>
         <Row label={t.fsStatus}>
           <span className="inline-row">
@@ -103,6 +123,9 @@ export function FeishuSection({ state }: { state: State }) {
         </button>
         <button className="btn ghost" onClick={guard(async () => (setMsg(''), await actions.feishuReconnect()))}>
           {t.fsReconnect}
+        </button>
+        <button className="btn ghost" disabled={!!f.pending} onClick={guard(async () => (setMsg(''), await actions.feishuBind()))}>
+          {t.fsReauth}
         </button>
         <span className="grow" />
         <button className="btn ghost danger" onClick={guard(async () => confirm(t.fsUnbindAsk) && (await actions.feishuUnbind()))}>
