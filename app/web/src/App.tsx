@@ -174,6 +174,7 @@ export function App() {
     } catch {}
     history.pushState(null, '', '#/settings/setup');
     setPageState('settings');
+    window.dispatchEvent(new HashChangeEvent('hashchange')); // an open Settings page switches section too
   }, [doctor?.ready]);
 
   useEffect(() => {
@@ -276,7 +277,7 @@ export function App() {
           <button className={`rail-btn compact ${page === 'usage' ? 'on' : ''}`} onClick={() => setPage('usage')} title={t.usage}>
             <Icon name="chart" size={18} />
           </button>
-          <button className={`rail-btn compact ${page === 'settings' ? 'on' : ''}`} onClick={() => (doctor && !doctor.ready && page !== 'settings' ? (history.pushState(null, '', '#/settings/setup'), setPageState('settings'), setOpen(null)) : setPage('settings'))} title={doctor && !doctor.ready ? `${t.settings} · ${t.sec_setup}` : t.settings}>
+          <button className={`rail-btn compact ${page === 'settings' ? 'on' : ''}`} onClick={() => (doctor && !doctor.ready ? (history.pushState(null, '', '#/settings/setup'), setPageState('settings'), setOpen(null), window.dispatchEvent(new HashChangeEvent('hashchange'))) : setPage('settings'))} title={doctor && !doctor.ready ? `${t.settings} · ${t.sec_setup}` : t.settings}>
             <Icon name="gear" size={18} />
             {doctor && !doctor.ready && <span className="rail-alert" aria-label={t.sec_setup} />}
           </button>

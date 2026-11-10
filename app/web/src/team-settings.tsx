@@ -376,6 +376,16 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
     setSection(k);
     history.replaceState(null, '', `#/settings/${k}`);
   };
+  // Follow the address when something else points here (e.g. first launch opens #/settings/setup).
+  useEffect(() => {
+    const read = () => {
+      const k = location.hash.match(/^#\/settings\/(\w+)/)?.[1] as Section | undefined;
+      if (k && SECTIONS.some((x) => x.key === k)) setSection(k);
+    };
+    window.addEventListener('hashchange', read);
+    window.addEventListener('popstate', read);
+    return () => (window.removeEventListener('hashchange', read), window.removeEventListener('popstate', read));
+  }, []);
   return (
     <div className="settings-layout">
       <nav className="settings-nav" aria-label={t.settings}>

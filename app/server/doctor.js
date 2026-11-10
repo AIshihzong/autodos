@@ -4,23 +4,15 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { childEnv } from './runtimes.js';
+import { childEnv, noteSignIn, which } from './runtimes.js';
 
+// Windows runs .cmd/.bat programs (npm, codex, claude installed by npm) only through a shell.
+const winScript = (bin) => process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
 const run = (bin, args, timeout = 8000) =>
   new Promise((resolve) => {
-    execFile(bin, args, { env: childEnv(), timeout }, (err, stdout, stderr) => resolve({ ok: !err, out: `${stdout || ''}${stderr || ''}`.trim() }));
+    execFile(bin, args, { env: childEnv(), timeout, shell: winScript(bin) }, (err, stdout, stderr) => resolve({ ok: !err, out: `${stdout || ''}${stderr || ''}`.trim() }));
   });
 
-function which(bin) {
-  for (const dir of childEnv().PATH.split(':')) {
-    const p = path.join(dir, bin);
-    try {
-      fs.accessSync(p, fs.constants.X_OK);
-      return p;
-    } catch {}
-  }
-  return null;
-}
 
 // npm sits next to the Node that runs this server, even when it is not on PATH.
 function npm() {
@@ -108,8 +100,11 @@ const CHECKS = [
   },
 ];
 
-/** Run every check. `ready` means a todo can run for real: Node, Git and one signed-in agent. */
-export async function diagnose() {
+/**
+ * Run every check. `ready` means a todo can run for real: Node, Git, and the agent that will be used
+ * (the chosen default, or any signed-in one when the default is "auto").
+ */
+export async function diagnose(settings = {}) {
   const items = await Promise.all(
     CHECKS.map(async (c) => {
       let r;
@@ -125,7 +120,9 @@ export async function diagnose() {
     }),
   );
   const by = Object.fromEntries(items.map((x) => [x.id, x]));
-  const agent = by.claude.ok || by.codex.ok;
+  for (const id of ['claude', 'codex']) if (by[id].installed) noteSignIn(id, by[id].signedIn);
+  const chosen = settings.defaultRuntime;
+  const agent = chosen === 'claude' || chosen === 'codex' ? by[chosen].ok : by.claude.ok || by.codex.ok;
   return { ready: by.node.ok && by.git.ok && agent, agent, items, platform: process.platform, host: os.hostname(), at: new Date().toISOString() };
 }
 
@@ -153,10 +150,10 @@ export function fixJobs() {
 }
 
 /** Start the fix for one check. Returns what the UI should tell the person. */
-export function fix(id, onDone = () => {}) {
+export function fix(id, onDone = () => {}, settings = {}) {
   const c = CHECKS.find((x) => x.id === id);
   if (!c) throw Object.assign(new Error('Unknown check'), { status: 404 });
-  return diagnose().then((report) => {
+  return diagnose(settings).then((report) => {
     const item = report.items.find((x) => x.id === id);
     const plan = item.fix === 'install' ? c.install?.() : item.fix === 'login' ? c.login?.() : null;
     if (!plan) return { kind: 'none' };
@@ -168,8 +165,9 @@ export function fix(id, onDone = () => {}) {
     const [bin, ...args] = plan.cmd;
     // npm's own script starts with `#!/usr/bin/env node`, so this Node must be on its PATH.
     const env = childEnv();
-    env.PATH = `${path.dirname(process.execPath)}:${env.PATH}`;
-    const child = spawn(which(bin) || bin, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    env.PATH = `${path.dirname(process.execPath)}${path.delimiter}${env.PATH}`;
+    const exe = which(bin) || bin;
+    const child = spawn(exe, args, { env, stdio: ['ignore', 'pipe', 'pipe'], shell: winScript(exe) });
     const add = (b) => (job.log = (job.log + b.toString()).slice(-8000));
     child.stdout.on('data', add);
     child.stderr.on('data', add);

@@ -524,7 +524,7 @@ export class Runner extends EventEmitter {
     if (s.reviewer !== 'auto') return resolveRuntime(s.reviewer);
     if (builder === 'demo') return 'demo';
     // Prefer a different agent than the one that wrote the change.
-    const other = detectRuntimes().find((r) => r.available && r.id !== 'demo' && r.id !== builder);
+    const other = detectRuntimes().find((r) => r.available && r.signedIn !== false && r.id !== 'demo' && r.id !== builder);
     return other ? other.id : builder;
   }
 

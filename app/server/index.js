@@ -116,6 +116,8 @@ export function createApp({ dataDir } = {}) {
   const agents = crud('agents', (b) => ({ name: 'New agent', role: '', runtime: 'auto', model: '', color: store.nextColor() }));
   const projects = crud('projects', (b) => ({ name: path.basename(b.path || 'project'), path: '' }));
   store.data.channels ||= [];
+  // Learn which agents are signed in, so "auto" never picks one that would fail.
+  diagnose(store.data.settings).catch(() => {});
   const rulesCrud = crud('rules', () => ({ name: 'New rule', agentId: store.data.agents[0]?.id || null, enabled: true, when: { every: 60 }, mode: 'run', title: '', prompt: '', tell: 'gates', runs: 0 }));
 
   async function route(method, url, body) {
@@ -125,10 +127,10 @@ export function createApp({ dataDir } = {}) {
 
     if (method === 'GET' && res === 'state') return snapshot();
     if (method === 'GET' && res === 'runtimes') return detectRuntimes(true);
-    if (method === 'GET' && res === 'doctor') return { ...(await diagnose()), jobs: fixJobs() };
+    if (method === 'GET' && res === 'doctor') return { ...(await diagnose(store.data.settings)), jobs: fixJobs() };
     if (method === 'POST' && res === 'doctor' && rid && sub === 'fix')
       // When an install finishes, look for the agents again so the board can use them at once.
-      return fixCheck(rid, () => (detectRuntimes(true), broadcast('doctor', { at: Date.now() }), store.changed()));
+      return fixCheck(rid, () => (detectRuntimes(true), broadcast('doctor', { at: Date.now() }), store.changed()), store.data.settings);
     if (method === 'GET' && res === 'retro') return retroStats(store.data, Math.max(1, Math.min(90, Number(url.searchParams.get('days')) || 7)));
     if (method === 'GET' && res === 'check-path') {
       const dir = url.searchParams.get('path') || '';

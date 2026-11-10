@@ -17,18 +17,29 @@ const EXTRA_PATH = [
 ];
 export const childEnv = () => ({
   ...process.env,
-  PATH: [...new Set([...(process.env.PATH || '').split(':'), ...EXTRA_PATH])].filter(Boolean).join(':'),
+  PATH: [...new Set([...(process.env.PATH || '').split(path.delimiter), ...EXTRA_PATH])].filter(Boolean).join(path.delimiter),
 });
 
-function which(bin) {
-  for (const dir of childEnv().PATH.split(':')) {
-    const p = path.join(dir, bin);
-    try {
-      fs.accessSync(p, fs.constants.X_OK);
-      return p;
-    } catch {}
+/** Find a program on PATH (on Windows also as .exe/.cmd). */
+export function which(bin) {
+  const exts = process.platform === 'win32' ? ['', ...(process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').map((x) => x.toLowerCase())] : [''];
+  for (const dir of childEnv().PATH.split(path.delimiter)) {
+    for (const ext of exts) {
+      const p = path.join(dir, bin + ext);
+      try {
+        fs.accessSync(p, fs.constants.X_OK);
+        if (fs.statSync(p).isFile()) return p;
+      } catch {}
+    }
   }
   return null;
+}
+
+// Agents the environment check found installed but signed out: "auto" skips them.
+const signedOut = new Set();
+export function noteSignIn(id, signedIn) {
+  if (signedIn === false) signedOut.add(id);
+  else signedOut.delete(id);
 }
 
 function version(bin) {
@@ -45,8 +56,8 @@ export function detectRuntimes(force = false) {
   const claude = which('claude');
   const codex = which('codex');
   detected = [
-    { id: 'claude', name: 'Claude Code', available: !!claude, path: claude, version: claude ? version(claude) : '' },
-    { id: 'codex', name: 'Codex CLI', available: !!codex, path: codex, version: codex ? version(codex) : '' },
+    { id: 'claude', name: 'Claude Code', available: !!claude, path: claude, version: claude ? version(claude) : '', signedIn: !signedOut.has('claude') },
+    { id: 'codex', name: 'Codex CLI', available: !!codex, path: codex, version: codex ? version(codex) : '', signedIn: !signedOut.has('codex') },
     { id: 'demo', name: 'Demo (simulated)', available: true, path: null, version: 'built-in' },
   ];
   return detected;
@@ -59,7 +70,7 @@ export function resolveRuntime(name) {
     const r = list.find((x) => x.id === name);
     if (r?.available) return r.id;
   }
-  return list.find((x) => x.available).id;
+  return (list.find((x) => x.available && x.id !== 'demo' && !signedOut.has(x.id)) || list.find((x) => x.available)).id;
 }
 
 function spawnLines(bin, args, { cwd, signal, onLine, onStderr, env }) {

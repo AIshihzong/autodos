@@ -19,8 +19,9 @@ export function CheckMark({ item }: { item: DoctorItem }) {
   return <span className={`check-mark ${s === 'ok' ? 'ok' : item.need === 'optional' ? 'off' : 'warn'}`}>{s === 'ok' && <Icon name="check" size={11} />}</span>;
 }
 
-function CheckRow({ item, job, onFix, note }: { item: DoctorItem; job?: Doctor['jobs'][string]; onFix: () => void; note?: ReactNode }) {
+function CheckRow({ item, job, onFix, note: given }: { item: DoctorItem; job?: Doctor['jobs'][string]; onFix: () => void; note?: ReactNode }) {
   const t = useT();
+  let note = given;
   const [showLog, setShowLog] = useState(false);
   const s = checkState(item);
   const detail =
@@ -33,6 +34,8 @@ function CheckRow({ item, job, onFix, note }: { item: DoctorItem; job?: Doctor['
           : t.chkMissing;
   const running = !!job?.running;
   const failed = job && !job.running && job.ok === false;
+  // A newer Node only takes effect once Crewboard starts again on it.
+  if (item.id === 'node' && s === 'old' && job && !job.running && job.ok) note = t.chkRestart;
   return (
     <div className="g-row stack check-row">
       <div className="check-line">
