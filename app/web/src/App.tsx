@@ -50,7 +50,14 @@ function Inbox({ state, onOpen }: { state: State; onOpen: (id: string) => void }
       <header className="page-head">
         <h1>{t.inbox}</h1>
       </header>
-      {items.length === 0 && <p className="empty">{t.inboxEmpty}</p>}
+      {items.length === 0 && (
+        <div className="empty-state">
+          <span className="empty-mark">
+            <Icon name="inbox" size={22} />
+          </span>
+          <p>{t.inboxEmpty}</p>
+        </div>
+      )}
       <div className="list">
         {items.map((x) => {
           const agent = state.agents.find((a) => a.id === x.agentId);
@@ -123,6 +130,7 @@ export function App() {
   const [page, setPageState] = usePref<Page>('page', 'workspace');
   const [projectId, setProjectId] = usePref<string>('project', '');
   const [view, setView] = usePref<View>('view', 'all');
+  const [subnav, setSubnav] = usePref<string>('subnav', 'open');
   const [font, setFont] = usePref<string>('font', '100');
   const [chatOpen, setChatOpen] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -189,6 +197,7 @@ export function App() {
       if (mod && e.key.toLowerCase() === 'k') (e.preventDefault(), setPalette((p) => !p));
       else if (mod && e.key.toLowerCase() === 'j') (e.preventDefault(), setChatOpen((c) => !c));
       else if (mod && e.key === ',') (e.preventDefault(), setPage('settings'));
+      else if (mod && e.key === '\\') (e.preventDefault(), setSubnav(localStorage.getItem('crewboard.subnav') === 'closed' ? 'open' : 'closed'));
       else if (!typing && !mod && e.key === 'n' && !open && !palette) (e.preventDefault(), setPage('workspace'), setCreating(true));
     };
     window.addEventListener('keydown', onKey);
@@ -239,10 +248,13 @@ export function App() {
         <div className="frame">
           {!online && <div className="offline">{t.offline}</div>}
           {page === 'workspace' && (
-            <div className="work">
-              <WorkNav state={state} view={view} setView={setView} projectId={project} setProjectId={setProjectId} onProjects={() => setPage('projects')} />
+            <div className={`work ${subnav === 'open' ? '' : 'no-subnav'}`}>
+              {subnav === 'open' && <WorkNav state={state} view={view} setView={setView} projectId={project} setProjectId={setProjectId} onProjects={() => setPage('projects')} />}
               <section className="board-panel">
                 <header className="panel-head">
+                  <button className="icon-btn" aria-label={t.toggleNav} title={`${t.toggleNav} ⌘\\`} onClick={() => setSubnav(subnav === 'open' ? 'closed' : 'open')}>
+                    <Icon name="sidebar" size={16} />
+                  </button>
                   <span className="view-title">
                     <Icon name={view === 'needs' ? 'inbox' : view === 'running' ? 'agents' : 'work'} size={16} />
                     {viewTitle}

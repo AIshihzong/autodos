@@ -149,7 +149,7 @@ export function Board({ state, filter, projectId, onOpen, only, onCreate }: { st
                 )}
               </header>
               <div className="cards">
-                {col.key === 'backlog' && todos.length === 0 && onCreate && (
+                {col.key === 'backlog' && items.length === 0 && onCreate && (
                   <button className="empty-add" onClick={onCreate}>
                     <Icon name="plus" size={15} /> {t.newTodo}
                   </button>
@@ -173,87 +173,82 @@ export function NewTodo({ state, projectId, onClose, onCreated }: { state: State
     description: '',
     agentId: '',
     projectId: projectId || state.projects[0]?.id || '',
-    labels: '',
     mode: state.settings.planFirst ? 'plan' : 'run',
+    start: true,
   });
   const [error, setError] = useState('');
-  const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
-  const submit = async (start: boolean) => {
+  const [busy, setBusy] = useState(false);
+  const set = (k: string, v: any) => setForm((f) => ({ ...f, [k]: v }));
+  const submit = async () => {
+    if (!form.title.trim() || busy) return;
+    setBusy(true);
     try {
-      const todo = await actions.createTodo({
-        title: form.title,
-        description: form.description,
-        agentId: form.agentId || undefined,
-        projectId: form.projectId || null,
-        labels: form.labels.split(/[,\s]+/).filter(Boolean),
-        mode: form.mode as 'plan' | 'run',
-        start,
-      } as any);
+      const todo = await actions.createTodo({ title: form.title, description: form.description, agentId: form.agentId || undefined, projectId: form.projectId || null, mode: form.mode as 'plan' | 'run', start: form.start } as any);
       onCreated(todo.id);
     } catch (e: any) {
       setError(e.message);
+    } finally {
+      setBusy(false);
     }
   };
+  // Compose like an issue tracker: a big title, a quiet description, properties as a row of chips.
   return (
-    <div className="modal-back" role="dialog" aria-modal="true" aria-label={t.newTodo} onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+    <div className="modal-back top" role="dialog" aria-modal="true" aria-label={t.newTodo} onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
       <form
-        className="modal"
+        className="modal compose"
         onSubmit={(e) => {
           e.preventDefault();
-          submit(true);
+          submit();
         }}
       >
-        <h2>{t.newTodo}</h2>
-        <input autoFocus aria-label={t.title} placeholder={t.title} value={form.title} onChange={(e) => set('title', e.target.value)} />
-        <textarea aria-label={t.description} placeholder={t.description} rows={4} value={form.description} onChange={(e) => set('description', e.target.value)} />
-        <div className="grid2">
-          <label>
-            {t.agent}
-            <select value={form.agentId} onChange={(e) => set('agentId', e.target.value)}>
-              <option value="">{t.auto}</option>
-              {state.agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            {t.project}
-            <select value={form.projectId} onChange={(e) => set('projectId', e.target.value)}>
-              <option value="">{t.noProject}</option>
-              {state.projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            {t.labels}
-            <input placeholder="feature, bug" value={form.labels} onChange={(e) => set('labels', e.target.value)} />
-          </label>
-          <label>
-            {t.mode}
-            <div className="seg">
-              {(['run', 'plan'] as const).map((m) => (
-                <button type="button" key={m} className={form.mode === m ? 'on' : ''} onClick={() => set('mode', m)}>
-                  {m === 'plan' ? t.planFirst : t.runNow}
-                </button>
-              ))}
-            </div>
-          </label>
+        <div className="compose-crumb small muted">
+          <Icon name="work" size={14} /> {state.projects.find((p) => p.id === form.projectId)?.name || t.noProject} › {t.newTodo}
         </div>
-        {error && <div className="error-line">{error}</div>}
-        <div className="modal-actions">
-          <button type="button" className="btn ghost" onClick={onClose}>
-            {t.cancel}
-          </button>
-          <button type="button" className="btn" disabled={!form.title.trim()} onClick={() => submit(false)}>
-            {t.create}
-          </button>
-          <button type="submit" className="btn primary" disabled={!form.title.trim()}>
-            <Icon name="play" size={13} /> {t.createStart}
+        <input
+          autoFocus
+          className="compose-title"
+          aria-label={t.title}
+          placeholder={t.title}
+          value={form.title}
+          onChange={(e) => set('title', e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (e.preventDefault(), submit())}
+        />
+        <textarea className="compose-desc" aria-label={t.description} placeholder={t.description} rows={4} value={form.description} onChange={(e) => set('description', e.target.value)} />
+        <div className="compose-props">
+          <select className="chip-select" aria-label={t.agent} value={form.agentId} onChange={(e) => set('agentId', e.target.value)}>
+            <option value="">{t.agent}: {t.auto}</option>
+            {state.agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+          <select className="chip-select" aria-label={t.project} value={form.projectId} onChange={(e) => set('projectId', e.target.value)}>
+            <option value="">{t.noProject}</option>
+            {state.projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <select className="chip-select" aria-label={t.mode} value={form.mode} onChange={(e) => set('mode', e.target.value)}>
+            <option value="run">{t.runNow}</option>
+            <option value="plan">{t.planFirst}</option>
+          </select>
+        </div>
+        {error && (
+          <div className="error-line" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="compose-foot">
+          <label className="inline-row small muted">
+            <input type="checkbox" checked={form.start} onChange={(e) => set('start', e.target.checked)} /> {t.startNow}
+          </label>
+          <span className="grow" />
+          <kbd>⌘ ⏎</kbd>
+          <button type="submit" className="btn primary" disabled={!form.title.trim() || busy}>
+            {busy ? <span className="spinner" /> : null} {t.create}
           </button>
         </div>
       </form>

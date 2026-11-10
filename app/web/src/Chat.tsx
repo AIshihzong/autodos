@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { actions, State } from './api';
+import { todoKey } from './Board';
 import { useLang, useT } from './i18n';
 import { Icon } from './icons';
 import type { Page } from './Palette';
@@ -15,7 +16,7 @@ export function RichText({ text, state, onOpen }: { text: string; state: State; 
           if (t)
             return (
               <button key={i} className="ref" onClick={() => onOpen(t.id)}>
-                {p}
+                {todoKey(t, state)}
               </button>
             );
         }
@@ -160,7 +161,14 @@ export function Chat({ state, projectId, onOpen, onGo }: { state: State; project
         </div>
       )}
       <div className="chat-list" ref={list}>
-        {messages.length === 0 && <Starters state={state} onSend={send} onGo={onGo} />}
+        {messages.length === 0 && (
+          <div className="chat-empty">
+            <span className="lead-badge big">
+              <Icon name="spark" size={20} />
+            </span>
+            <Starters state={state} onSend={send} onGo={onGo} />
+          </div>
+        )}
         {messages.map((m) => (
           <div key={m.id} className={`bubble ${m.role} ${m.error ? 'err' : ''}`}>
             {m.text.split('\n').map((line, i) => {

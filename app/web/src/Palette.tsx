@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { State } from './api';
-import { PhaseBadge } from './Board';
+import { PhaseBadge, todoKey } from './Board';
 import { useT } from './i18n';
 import { Icon } from './icons';
 
@@ -25,7 +25,7 @@ export function Palette({ state, onClose, onOpen, onGo }: { state: State; onClos
     const s = q.trim().toLowerCase();
     const pages = PAGES.filter((p) => !s || String((t as any)[p.key] || p.key).toLowerCase().includes(s) || p.key.includes(s)).map((p) => ({ kind: 'page' as const, key: p.key, label: String((t as any)[p.key] || p.key), icon: p.icon }));
     const todos = state.todos
-      .filter((x) => !s || `#${x.number} ${x.title}`.toLowerCase().includes(s))
+      .filter((x) => !s || `#${x.number} ${todoKey(x, state)} ${x.title}`.toLowerCase().includes(s))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, 12)
       .map((x) => ({ kind: 'todo' as const, key: x.id, label: x.title, todo: x }));
@@ -67,7 +67,7 @@ export function Palette({ state, onClose, onOpen, onGo }: { state: State; onClos
             <button key={it.kind + it.key} className={`palette-item ${i === sel ? 'sel' : ''}`} onMouseEnter={() => setSel(i)} onClick={() => choose(i)}>
               {it.kind === 'todo' ? (
                 <>
-                  <span className="num">#{it.todo.number}</span>
+                  <span className="num">{todoKey(it.todo, state)}</span>
                   <span className="grow ellipsis">{it.label}</span>
                   <PhaseBadge phase={it.todo.phase} />
                 </>

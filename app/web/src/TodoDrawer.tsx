@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { actions, ago, duration, State, Todo, useLive } from './api';
-import { PhaseBadge } from './Board';
+import { PhaseBadge, todoKey } from './Board';
 import { RichText } from './Chat';
 import { Dict, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
@@ -343,7 +343,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
     <div className="drawer-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <aside className="drawer" role="dialog" aria-label={todo.title}>
         <header className="drawer-head">
-          <span className="num">#{todo.number}</span>
+          <span className="num">{todoKey(todo, state)}</span>
           <PhaseBadge phase={todo.phase} />
           {todo.stage && <span className="phase phase-building">{t[`stage_${todo.stage}` as keyof Dict]}</span>}
           <span className="grow" />
@@ -354,12 +354,20 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
             <Icon name="x" size={16} />
           </button>
         </header>
-        <input
+        <textarea
           className="title-input"
+          rows={1}
+          aria-label={t.title}
           value={title}
-          onChange={(e) => setTitle(e.target.value)}
+          ref={(el) => {
+            if (el) {
+              el.style.height = 'auto';
+              el.style.height = `${el.scrollHeight}px`;
+            }
+          }}
+          onChange={(e) => setTitle(e.target.value.replace(/\n/g, ' '))}
           onBlur={() => title.trim() && title !== todo.title && actions.updateTodo(todo.id, { title: title.trim() })}
-          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+          onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), (e.target as HTMLTextAreaElement).blur())}
         />
         <div className="drawer-props">
           <label>

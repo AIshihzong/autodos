@@ -5,51 +5,7 @@ import { todoKey } from './Board';
 import { Lang, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
 import { CopyLine, FONT_SIZES, RuntimeSelect, useError } from './pages';
-
-// ---------- shared pieces ----------
-
-export function Group({ title, children, action }: { title?: string; children: React.ReactNode; action?: React.ReactNode }) {
-  return (
-    <section className="group">
-      {(title || action) && (
-        <header className="group-head">
-          {title && <h3>{title}</h3>}
-          {action}
-        </header>
-      )}
-      <div className="group-card">{children}</div>
-    </section>
-  );
-}
-
-export function Row({ label, sub, children, htmlFor }: { label: React.ReactNode; sub?: React.ReactNode; children?: React.ReactNode; htmlFor?: string }) {
-  return (
-    <div className="g-row">
-      <label className="g-label" htmlFor={htmlFor}>
-        <span>{label}</span>
-        {sub && <small>{sub}</small>}
-      </label>
-      <div className="g-control">{children}</div>
-    </div>
-  );
-}
-
-export function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
-  return (
-    <button type="button" role="switch" aria-checked={checked} aria-label={label} className={`switch-ui ${checked ? 'on' : ''}`} onClick={() => onChange(!checked)}>
-      <span />
-    </button>
-  );
-}
-
-function Num({ value, min, max, step = 1, onChange, unit, label }: { value: number; min: number; max: number; step?: number; onChange: (v: number) => void; unit?: string; label: string }) {
-  return (
-    <span className="num-field">
-      <input type="number" aria-label={label} min={min} max={max} step={step} value={value} onChange={(e) => onChange(Math.max(min, Math.min(max, Number(e.target.value))))} />
-      {unit && <span>{unit}</span>}
-    </span>
-  );
-}
+import { Group, Num, Row, Switch } from './ui';
 
 // ---------- Team ----------
 
