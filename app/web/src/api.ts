@@ -32,7 +32,7 @@ export interface FileEntry { name: string; dir: boolean; path: string }
 export interface Commit { hash: string; author: string; date: string; subject: string }
 export interface Run { id: string; todoId: string; number: number; agentId?: string; runtime: string; kind: string; ok: boolean; startedAt: string; durationMs: number; inputTokens: number; outputTokens: number; costUsd: number }
 export interface Runtime { id: string; name: string; available: boolean; version: string }
-export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean; verify: boolean; verifyAttempts: number; reviewer: string; reviewAutoFix: boolean; budgetMinutes: number; budgetUsd: number; publicUrl?: string; delegateDepth: number; delegateChildren: number }
+export interface Settings { concurrency: number; defaultRuntime: string; chiefRuntime: string; claudePermissionMode: string; useWorktrees: boolean; autoStart: boolean; planFirst: boolean; verify: boolean; verifyAttempts: number; reviewer: string; reviewAutoFix: boolean; budgetMinutes: number; budgetUsd: number; publicUrl?: string; delegateDepth: number; delegateChildren: number; steer?: boolean }
 export interface State {
   settings: Settings; projects: Project[]; agents: Agent[]; todos: Todo[]; chief: ChiefMessage[]; chiefBusy: boolean; topics: Topic[]; mcpPath: string;
   workers: Worker[]; pairings: { code: string; words: string[]; host: string; name: string }[]; previews: { todoId: string; url: string; ready: boolean }[]; rules: Rule[]; sources: Source[]; events: EventRec[]; channels: Channel[]; runs: Run[]; runtimes: Runtime[]; dataDir: string;

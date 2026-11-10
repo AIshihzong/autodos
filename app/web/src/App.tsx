@@ -4,7 +4,8 @@ import { Board, NewTodo, PhaseBadge, StatusIcon, todoKey } from './Board';
 import { Chat } from './Chat';
 import { Dict, Lang, LangContext, dicts, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
-import { AgentsPage, ProjectsPage, SchedulesPage, SettingsPage, UsagePage } from './pages';
+import { ProjectsPage, SchedulesPage, UsagePage } from './pages';
+import { SettingsPage, TeamPage } from './team-settings';
 import { Page, Palette } from './Palette';
 import { TodoDrawer } from './TodoDrawer';
 import { ago } from './api';
@@ -272,7 +273,7 @@ export function App() {
               <Chat state={state} projectId={project || null} onOpen={openTodo} onGo={setPage} />
             </div>
           )}
-          {page === 'agents' && <AgentsPage state={state} />}
+          {page === 'agents' && <TeamPage state={state} />}
           {page === 'projects' && <ProjectsPage state={state} />}
           {page === 'schedules' && <SchedulesPage state={state} />}
           {page === 'usage' && <UsagePage state={state} />}
