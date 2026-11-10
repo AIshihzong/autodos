@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 export type Phase = 'todo' | 'queued' | 'planning' | 'confirm' | 'building' | 'asking' | 'review' | 'merging' | 'shipping' | 'done' | 'failed' | 'closed';
 export interface Message { hidden?: boolean; id: string; role: 'user' | 'agent' | 'system' | 'event'; text: string; at: string; agentId?: string; kind?: string; error?: boolean; durationMs?: number; pending?: boolean }
@@ -22,7 +22,12 @@ export interface Source { id: string; name: string; kind: 'webhook' | 'github' |
 export interface EventRec { id: string; source: string; sourceName: string; type: string; title: string; url?: string; at: string; todoIds: string[] }
 export interface Channel { id: string; name: string; kind: string; url: string; enabled: boolean; hasSecret: boolean; lastError?: string | null; lastSentAt?: string }
 export interface Agent { id: string; name: string; role: string; runtime: string; model: string; color: string; machine?: string }
-export interface Worker { id: string; name: string; capacity: number; online: boolean; running: number; queued: number; lastSeen?: string; host?: string; runtimes?: string[] }
+export interface Worker { id: string; name: string; capacity: number; online: boolean; running: number; queued: number; lastSeen?: string; host?: string; runtimes?: string[]; doctor?: { ready: boolean; at: string; items: DoctorItem[] } }
+export type CheckId = 'node' | 'git' | 'claude' | 'codex' | 'gh';
+export interface DoctorItem { id: CheckId; need: 'required' | 'agent' | 'optional'; ok: boolean; installed: boolean; signedIn?: boolean; version?: string; account?: string; problem?: string; fix: 'install' | 'login' | null }
+export interface FixJob { running: boolean; ok: boolean | null; log: string; command: string }
+export interface Doctor { ready: boolean; agent: boolean; items: DoctorItem[]; platform: string; host: string; at: string; jobs: Record<string, FixJob> }
+export type FixResult = { kind: 'run' | 'terminal' | 'manual' | 'none'; command?: string } | { kind: 'link'; url: string };
 export interface Retro { days: number; created: number; done: number; open: number; runs: number; failedRuns: number; agentMs: number; usd: number; unpricedRuns: number; tokens: number; reworkRate: number; checksFirstPass: number | null; findings: { high: number; medium: number; low: number }; conflicts: number; medianLeadMs: number | null; reworked: { number: number; title: string; rounds: number }[]; failures: { text: string; count: number }[] }
 export interface Project { id: string; name: string; path: string; git?: boolean; checks?: string[]; preview?: string; delivery?: 'merge' | 'pr'; memory?: { decisions: MemoryItem[]; declined: MemoryItem[] } }
 export interface Schedule { id: string; title: string; description: string; projectId?: string | null; agentId?: string | null; everyMinutes: number; enabled: boolean; mode: 'plan' | 'run'; nextAt?: string; lastAt?: string }
@@ -53,6 +58,7 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
 }
 
 // ---- a tiny global store fed by server-sent events ----
+const doctorListeners = new Set<() => void>();
 let state: State | null = null;
 let online = false;
 const listeners = new Set<() => void>();
@@ -93,6 +99,7 @@ function connect() {
     emit();
   });
   es.addEventListener('state', () => refresh());
+  es.addEventListener('doctor', () => doctorListeners.forEach((l) => l()));
   es.addEventListener('delta', (e) => {
     const { todoId, text } = JSON.parse((e as MessageEvent).data);
     if (state) {
@@ -136,7 +143,42 @@ export function useLive(todo: Todo | undefined) {
   return text;
 }
 
+/**
+ * The environment check. Re-runs when asked, when a background fix ends, when the window gets focus
+ * (you may have just signed in from a terminal), and every few seconds while `watching` is true.
+ */
+export function useDoctor(watching = false) {
+  const [doctor, setDoctor] = useState<Doctor | null>(null);
+  const [checking, setChecking] = useState(false);
+  // Only a check the person asked for shows "Checking…"; background re-checks stay quiet.
+  const run = useCallback(async (shown: boolean) => {
+    if (shown) setChecking(true);
+    try {
+      setDoctor(await api<Doctor>('GET', '/doctor'));
+    } catch {
+    } finally {
+      if (shown) setChecking(false);
+    }
+  }, []);
+  const check = useCallback(() => run(true), [run]);
+  const quiet = useCallback(() => run(false), [run]);
+  useEffect(() => {
+    check();
+    doctorListeners.add(quiet);
+    window.addEventListener('focus', quiet);
+    return () => (doctorListeners.delete(quiet), window.removeEventListener('focus', quiet));
+  }, [check, quiet]);
+  const busy = watching || Object.values(doctor?.jobs || {}).some((j) => j.running);
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setInterval(quiet, 3000);
+    return () => clearInterval(timer);
+  }, [busy, quiet]);
+  return { doctor, checking, check, refresh: quiet };
+}
+
 export const actions = {
+  fixCheck: (id: CheckId) => api<FixResult>('POST', `/doctor/${id}/fix`, {}),
   say: (text: string, projectId?: string | null, topicId?: string | null) => api('POST', '/chief', { text, projectId, topicId }),
   newTopic: () => api<Topic>('POST', '/topics', {}),
   updateTopic: (id: string, patch: Partial<Topic>) => api<Topic>('PATCH', `/topics/${id}`, patch),

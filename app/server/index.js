@@ -8,6 +8,7 @@ import { Store, id, now } from './store.js';
 import { Runner, PHASES } from './runner.js';
 import { Chief, newTodo, pickAgent, labelsFor } from './chief.js';
 import { detectRuntimes } from './runtimes.js';
+import { diagnose, fix as fixCheck, fixJobs } from './doctor.js';
 import { isGitRepo, git } from './git.js';
 import { detectChecks } from './quality.js';
 import { Rules, hashKey, newKey, fromGitHub, verifyGitHub, nextRun } from './rules.js';
@@ -124,6 +125,10 @@ export function createApp({ dataDir } = {}) {
 
     if (method === 'GET' && res === 'state') return snapshot();
     if (method === 'GET' && res === 'runtimes') return detectRuntimes(true);
+    if (method === 'GET' && res === 'doctor') return { ...(await diagnose()), jobs: fixJobs() };
+    if (method === 'POST' && res === 'doctor' && rid && sub === 'fix')
+      // When an install finishes, look for the agents again so the board can use them at once.
+      return fixCheck(rid, () => (detectRuntimes(true), broadcast('doctor', { at: Date.now() }), store.changed()));
     if (method === 'GET' && res === 'retro') return retroStats(store.data, Math.max(1, Math.min(90, Number(url.searchParams.get('days')) || 7)));
     if (method === 'GET' && res === 'check-path') {
       const dir = url.searchParams.get('path') || '';

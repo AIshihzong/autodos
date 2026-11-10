@@ -6,6 +6,7 @@ import { Lang, useLang, useT } from './i18n';
 import { Avatar, Icon } from './icons';
 import { CopyLine, FONT_SIZES, RuntimeSelect, useError } from './pages';
 import { Group, Num, Row, Sheet, Switch } from './ui';
+import { CheckMark, SetupSection } from './setup';
 
 // ---------- Team ----------
 
@@ -198,6 +199,19 @@ function Machines({ state }: { state: State }) {
                 {[w.host, (w as any).ssh && `ssh ${(w as any).ssh}`, w.runtimes?.join(', ')].filter(Boolean).join(' · ')}
                 {(w as any).sshError ? ` · ${(w as any).sshError}` : ''}
               </span>
+              {w.doctor && (
+                // The machine's own environment check: one mark per tool, names of what needs fixing.
+                <span className="machine-checks small" title={w.doctor.items.map((x) => `${x.id}: ${x.ok ? 'ok' : x.installed ? 'signed out' : 'missing'}`).join('\n')}>
+                  {w.doctor.items.map((x) => (
+                    <CheckMark key={x.id} item={x} />
+                  ))}
+                  {!w.doctor.ready && (
+                    <span className="warn-text">
+                      {t.chkMachineIssues}: {w.doctor.items.filter((x) => !x.ok && x.need !== 'optional').map((x) => x.id).join(', ')}
+                    </span>
+                  )}
+                </span>
+              )}
             </span>
             <span className="tl-doing">
               <span className={`dot-live ${w.online ? 'run' : 'off'}`} /> {w.online ? (w.running ? `${w.running} ${t.runningNow}` : t.online) : `${t.machineOffline}${w.lastSeen ? ` · ${ago(w.lastSeen, lang)}` : ''}`}
@@ -282,8 +296,9 @@ export function TeamPage({ state }: { state: State }) {
 
 // ---------- Settings ----------
 
-type Section = 'general' | 'agents' | 'quality' | 'notifications' | 'appearance' | 'integrations';
+type Section = 'setup' | 'general' | 'agents' | 'quality' | 'notifications' | 'appearance' | 'integrations';
 const SECTIONS: { key: Section; icon: string }[] = [
+  { key: 'setup', icon: 'bolt' },
   { key: 'general', icon: 'gear' },
   { key: 'agents', icon: 'agents' },
   { key: 'quality', icon: 'check' },
@@ -374,6 +389,8 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
       </nav>
       <div className="settings-body">
         <h1>{t[`sec_${section}` as 'sec_general']}</h1>
+
+        {section === 'setup' && <SetupSection />}
 
         {section === 'general' && (
           <>

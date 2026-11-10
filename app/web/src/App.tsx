@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { State, Todo, useAppState, useOnline } from './api';
+import { State, Todo, useAppState, useDoctor, useOnline } from './api';
 import { Board, NewTodo, PhaseBadge, StatusIcon, todoKey } from './Board';
 import { Chat } from './Chat';
 import { Dict, Lang, LangContext, dicts, useLang, useT } from './i18n';
@@ -164,6 +164,17 @@ export function App() {
   const [filtering, setFiltering] = useState(false);
   const t = dicts[lang];
   useDesktopAlerts(state, t);
+  const { doctor } = useDoctor();
+  // First launch on a computer that is not ready yet: open Setup once instead of an empty board.
+  useEffect(() => {
+    if (!doctor || doctor.ready) return;
+    try {
+      if (localStorage.getItem('crewboard.setupShown')) return;
+      localStorage.setItem('crewboard.setupShown', '1');
+    } catch {}
+    history.pushState(null, '', '#/settings/setup');
+    setPageState('settings');
+  }, [doctor?.ready]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme === 'system' ? '' : theme;
@@ -265,8 +276,9 @@ export function App() {
           <button className={`rail-btn compact ${page === 'usage' ? 'on' : ''}`} onClick={() => setPage('usage')} title={t.usage}>
             <Icon name="chart" size={18} />
           </button>
-          <button className={`rail-btn compact ${page === 'settings' ? 'on' : ''}`} onClick={() => setPage('settings')} title={t.settings}>
+          <button className={`rail-btn compact ${page === 'settings' ? 'on' : ''}`} onClick={() => (doctor && !doctor.ready && page !== 'settings' ? (history.pushState(null, '', '#/settings/setup'), setPageState('settings'), setOpen(null)) : setPage('settings'))} title={doctor && !doctor.ready ? `${t.settings} · ${t.sec_setup}` : t.settings}>
             <Icon name="gear" size={18} />
+            {doctor && !doctor.ready && <span className="rail-alert" aria-label={t.sec_setup} />}
           </button>
         </nav>
 

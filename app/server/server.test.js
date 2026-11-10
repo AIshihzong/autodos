@@ -575,8 +575,13 @@ test('machine pairing: a one-time code, the same four words on both ends, approv
   assert.equal(ok.id, 'studio');
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
   assert.equal(saved.key, key);
-  const poll = await fetch(`${base}/workers/poll?wait=10`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: '{}' });
+  const doctor = { ready: false, at: 'now', items: [{ id: 'claude', ok: false, installed: true, signedIn: false, need: 'agent', fix: 'login', secret: 'x'.repeat(5000) }] };
+  const poll = await fetch(`${base}/workers/poll?wait=10`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify({ doctor }) });
   assert.equal(poll.status, 200, 'the paired key works');
+  // The machine's environment check shows on the Machines tab, trimmed to known fields.
+  const w = (await call('GET', '/state')).body.workers.find((x) => x.id === 'studio');
+  assert.equal(w.doctor.ready, false);
+  assert.deepEqual(Object.keys(w.doctor.items[0]).sort(), ['fix', 'id', 'installed', 'need', 'ok', 'signedIn', 'version']);
 });
 
 test('evidence route: odd names are refused without crashing the server', async () => {
@@ -586,4 +591,16 @@ test('evidence route: odd names are refused without crashing the server', async 
     assert.ok([400, 404].includes(r.status), `${bad} -> ${r.status}`);
   }
   assert.equal((await call('GET', '/state')).status, 200, 'server still up');
+});
+
+test('environment check lists each tool and only fixes known checks', async () => {
+  const r = await call('GET', '/doctor');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.items.map((x) => x.id), ['node', 'git', 'claude', 'codex', 'gh']);
+  const node = r.body.items.find((x) => x.id === 'node');
+  assert.equal(node.ok, true); // this server runs on Node 20+
+  assert.equal(typeof r.body.ready, 'boolean');
+  assert.equal((await call('POST', '/doctor/rm-rf/fix', {})).status, 404);
+  // Nothing to do for a tool that is already fine.
+  assert.equal((await call('POST', '/doctor/node/fix', {})).body.kind, 'none');
 });

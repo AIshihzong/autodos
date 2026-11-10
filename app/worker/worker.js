@@ -13,6 +13,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runtimes, resolveRuntime, detectRuntimes } from '../server/runtimes.js';
 import { git, commitAll } from '../server/git.js';
+import { diagnose } from '../server/doctor.js';
+
+// This machine's environment check, sent with every poll and refreshed every 10 minutes.
+let doctor = null;
+const recheck = () => diagnose().then((d) => (doctor = d)).catch(() => {});
+recheck();
+setInterval(recheck, 10 * 60_000).unref();
 
 const safe = (s) => String(s).replace(/[^\w.-]+/g, '_').slice(0, 60);
 // One folder per exact repository URL: a hash keeps similar-looking URLs apart.
@@ -129,7 +136,7 @@ export async function runWorker({ hub, key, dir = path.join(os.homedir(), '.crew
       continue;
     }
     try {
-      const { job } = await call('/workers/poll?wait=25000', { runtimes: detectRuntimes(), running: [...running.keys()], host: os.hostname(), version: '0.1.0' });
+      const { job } = await call('/workers/poll?wait=25000', { runtimes: detectRuntimes(), running: [...running.keys()], host: os.hostname(), version: '0.1.0', doctor });
       backoff = 1000;
       if (job) execute(job);
     } catch (e) {

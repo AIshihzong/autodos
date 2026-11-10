@@ -139,7 +139,7 @@ export class Workers {
   async #installWorker(target) {
     await this.#sshRun(target, ['command -v node >/dev/null || { echo "node is not installed on this machine" >&2; exit 3; }; mkdir -p ~/.crewboard-worker/app']);
     // Only what the worker needs: itself, the runtime adapters and the git helpers.
-    const tar = spawn('tar', ['-cz', '-C', APP_DIR, 'worker/worker.js', 'server/runtimes.js', 'server/git.js']);
+    const tar = spawn('tar', ['-cz', '-C', APP_DIR, 'worker/worker.js', 'server/runtimes.js', 'server/git.js', 'server/doctor.js']);
     await this.#sshRun(target, ['cd ~/.crewboard-worker/app && tar -xz && printf \'{"type":"module"}\' > package.json'], tar.stdout);
   }
 
@@ -255,6 +255,13 @@ export class Workers {
     if (Array.isArray(info.runtimes)) worker.runtimes = info.runtimes.filter((r) => r.available).map((r) => r.id);
     if (info.version) worker.version = String(info.version).slice(0, 20);
     if (info.host) worker.host = String(info.host).slice(0, 80);
+    // The machine's own environment check: keep only the fields the Machines tab shows.
+    if (info.doctor && Array.isArray(info.doctor.items))
+      worker.doctor = {
+        ready: !!info.doctor.ready,
+        at: String(info.doctor.at || '').slice(0, 40),
+        items: info.doctor.items.slice(0, 10).map((x) => ({ id: String(x.id).slice(0, 20), ok: !!x.ok, installed: !!x.installed, signedIn: x.signedIn, version: String(x.version || '').slice(0, 40), need: String(x.need || '').slice(0, 10), fix: x.fix ? String(x.fix).slice(0, 10) : null })),
+      };
     // A job we handed out that the worker no longer has (it restarted mid-run) goes back in the queue.
     if (Array.isArray(info.running)) {
       for (const rec of this.jobs.values()) {
