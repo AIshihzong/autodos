@@ -2,3 +2,5 @@ node_modules/
 app/dist/
 app/release/
 .DS_Store
+app/src-tauri/target/
+app/src-tauri/gen/

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { State, Todo, useAppState, useOnline } from './api';
 import { Board, NewTodo, PhaseBadge, StatusIcon, todoKey } from './Board';
 import { Chat } from './Chat';
@@ -122,6 +122,30 @@ function WorkNav({ state, view, setView, projectId, setProjectId, onProjects }: 
   );
 }
 
+const WAITING = ['confirm', 'review', 'failed'];
+
+/** In the desktop app: notify when a todo starts waiting on you, and badge the dock icon. */
+function useDesktopAlerts(state: State | null, t: Dict) {
+  const seen = useRef<Map<string, string> | null>(null);
+  useEffect(() => {
+    const native = (window as any).crewboard;
+    if (!native?.notify || !state) return;
+    const before = seen.current;
+    seen.current = new Map(state.todos.map((x) => [x.id, x.phase]));
+    if (document.hasFocus()) return;
+    for (const x of state.todos)
+      if (before && WAITING.includes(x.phase) && before.get(x.id) !== x.phase) native.notify(`${todoKey(x, state)} ${x.title}`, (t as any)['ph_' + x.phase]);
+    native.setBadge(state.todos.filter((x) => WAITING.includes(x.phase)).length);
+  }, [state, t]);
+  useEffect(() => {
+    const native = (window as any).crewboard;
+    if (!native?.setBadge) return;
+    const clear = () => native.setBadge(0);
+    window.addEventListener('focus', clear);
+    return () => window.removeEventListener('focus', clear);
+  }, []);
+}
+
 export function App() {
   const state = useAppState();
   const online = useOnline();
@@ -139,6 +163,7 @@ export function App() {
   const [filter, setFilter] = useState('');
   const [filtering, setFiltering] = useState(false);
   const t = dicts[lang];
+  useDesktopAlerts(state, t);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme === 'system' ? '' : theme;

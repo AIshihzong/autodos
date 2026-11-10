@@ -655,4 +655,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const bye = () => (store.flush(), process.exit(0));
   process.on('SIGINT', bye);
   process.on('SIGTERM', bye);
+  // Started by the desktop app: stop when the app is gone, even if it was force-quit.
+  const parent = Number(process.env.CREWBOARD_PARENT_PID);
+  if (parent)
+    setInterval(() => {
+      try {
+        process.kill(parent, 0);
+      } catch {
+        bye();
+      }
+    }, 2000).unref();
 }

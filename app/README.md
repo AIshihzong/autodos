@@ -2,7 +2,7 @@
 
 A task board where you and your AI coding agents work together. Tell the **Lead** what you want; it splits the work into todos, assigns them to agents by role, runs them in parallel (each in its own git worktree), and stops at the two points where you decide: **Confirm** (approve a plan) and **Review** (accept and merge the change).
 
-Runs as a local web app or as a desktop app (Electron). Agents run through the coding CLIs already on your machine: **Claude Code** (`claude`) and **Codex** (`codex`). Without either, a built-in **Demo** runtime simulates the work so you can try everything.
+Runs as a local web app or as a desktop app (Tauri, about 2 MB to download). The desktop app uses the Node.js 20+ already on your machine to run its server. Agents run through the coding CLIs already on your machine: **Claude Code** (`claude`) and **Codex** (`codex`). Without either, a built-in **Demo** runtime simulates the work so you can try everything.
 
 ## Run it
 
@@ -12,7 +12,8 @@ npm run build && npm start        # web app at http://localhost:4747
 npm run desktop                   # desktop app (reuses a running server, or starts its own)
 npm run dev                       # development: API on :4747 + Vite on :5173 with hot reload
 npm test                          # end-to-end server tests (demo runtime, real git)
-npm run dist:mac                  # package a .dmg with electron-builder
+npm run dist:mac                  # package Crewboard.app and a .dmg with Tauri (needs Rust)
+npm run check:desktop             # open the desktop app, check the board loaded, quit
 ```
 
 Data lives in `~/.crewboard/` (`db.json`, per-todo `worktrees/`, `scratch/` for todos without a project). Set `CREWBOARD_DATA` to use another folder, `PORT` to change the web port.
@@ -119,6 +120,6 @@ The server binds to `127.0.0.1` only, and refuses write requests that come from 
 ```
 server/   Node HTTP API, SSE events, todo lifecycle (runner.js), Lead (chief.js), runtimes, git worktrees
 web/      React + Vite UI (board, Lead chat, todo drawer, ⌘K palette, agents, projects, schedules, usage, settings; EN/中文; light/dark)
-desktop/  Electron main + preload (native folder picker, notifications, dock badge)
+src-tauri/  Tauri shell: starts or reuses the server, folder picker, notifications, dock badge, outside links
 mcp/      stdio MCP server
 ```

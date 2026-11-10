@@ -3,7 +3,7 @@
   "target": "https://todos.dev",
   "mode": "clean-room",
   "name": "Crewboard",
-  "stack": { "server": "Node.js (no framework, JSON file store, SSE)", "web": "React + Vite + TypeScript", "desktop": "Electron", "mcp": "stdio MCP server" },
+  "stack": { "server": "Node.js (no framework, JSON file store, SSE)", "web": "React + Vite + TypeScript", "desktop": "Tauri 2 (system Node.js runs the server)", "mcp": "stdio MCP server" },
   "status": "ready",
   "steps": ["research", "build", "check", "ready"],
   "history": [
