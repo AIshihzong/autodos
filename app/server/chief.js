@@ -115,7 +115,8 @@ export class Chief {
     return m;
   }
 
-  async handle(text, { projectId, topicId } = {}) {
+  /** canApprove: false for people other than the owner (e.g. Feishu group members): they can ask, not merge or schedule. */
+  async handle(text, { projectId, topicId, canApprove = true } = {}) {
     const d = this.store.data;
     const tp = this.topic(topicId);
     if (!tp.title) tp.title = text.replace(/\s+/g, ' ').slice(0, 48);
@@ -129,7 +130,7 @@ export class Chief {
 
     if (/^(weekly )?retro(spective)?\b|^(周回顾|每周回顾|回顾|复盘)/i.test(text.trim())) return say(await this.#retro(cn));
     // "Run X every day" becomes a schedule (and a first run now).
-    const every = parseEvery(text);
+    const every = canApprove && parseEvery(text);
     if (every) {
       const title = every.rest || text;
       const agent = pickAgent(d.agents, title);
@@ -152,6 +153,7 @@ export class Chief {
 
     // A few direct commands, so you can drive the board from the conversation.
     if (/^(ship it|merge (them|all|it)|looks good|lgtm|全部合并|合并吧|上线吧|可以了)[\s.!。！]*$/i.test(text.trim())) {
+      if (!canApprove) return say(cn ? '合并需要负责人在卡片上点「合并」。' : 'Only the owner can merge, with the button on the card.');
       const ready = d.todos.filter((t) => t.phase === 'review');
       if (!ready.length) return say(cn ? '现在没有等待审核的任务。' : 'Nothing is waiting for review right now.');
       const done = [];

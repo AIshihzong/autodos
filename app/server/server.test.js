@@ -622,7 +622,10 @@ test('Feishu: a request becomes a thread with a todo card, buttons decide, threa
   assert.equal(view.bound, true);
   assert.equal(JSON.stringify(view).includes('secret'), false, 'the secret never reaches the UI');
 
-  await fs_.onMessage({ messageId: 'om_req', chatId: 'oc_group', chatType: 'group', senderId: 'ou_owner', content: '@_user_1 加一个关于页面', mentions: [], createTime: Date.now() });
+  // Without an @mention a group message is not a request.
+  await fs_.onMessage({ messageId: 'om_chat', chatId: 'oc_group', chatType: 'group', senderId: 'ou_x', content: '午饭吃什么', mentions: [], mentionedBot: false, createTime: Date.now() });
+  assert.equal(srv.store.data.topics.some((x) => x.feishu?.rootId === 'om_chat'), false);
+  await fs_.onMessage({ messageId: 'om_req', chatId: 'oc_group', chatType: 'group', senderId: 'ou_owner', content: '@_user_1 加一个关于页面', mentions: [], mentionedBot: true, createTime: Date.now() });
   const topic = srv.store.data.topics.find((x) => x.feishu?.rootId === 'om_req');
   assert.ok(topic, 'the request got its own topic');
   const todo = await waitFor(() => srv.store.data.todos.find((x) => x.topicId === topic.id && x.phase === 'confirm'));
@@ -637,6 +640,12 @@ test('Feishu: a request becomes a thread with a todo card, buttons decide, threa
   await fs_.onCard({ messageId: todo.feishu.cardId, chatId: 'oc_group', operator: { openId: 'ou_owner' }, action: { value: { todo: todo.id, do: 'confirm' }, tag: 'button' } });
   await waitFor(() => todo.phase === 'review');
   await waitFor(() => sent.some((x) => x.update === todo.feishu.cardId && JSON.stringify(x.card).includes('合并')));
+
+  // A group member who is not the owner cannot merge by typing either.
+  const guestTopic = { id: 'tp_guest', title: '', archived: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), feishu: { chatId: 'oc_group', rootId: 'om_guest' } };
+  srv.store.data.topics.push(guestTopic);
+  await fs_.onMessage({ messageId: 'om_g2', chatId: 'oc_group', chatType: 'group', senderId: 'ou_other', content: '合并吧', rootId: 'om_guest', mentions: [], createTime: Date.now() });
+  assert.equal(todo.phase, 'review', 'still waiting for the owner');
 
   // A reply in the thread goes to the open todo as feedback.
   await fs_.onMessage({ messageId: 'om_fb', chatId: 'oc_group', chatType: 'group', senderId: 'ou_owner', content: '标题再大一点', rootId: 'om_req', mentions: [], createTime: Date.now() });

@@ -126,7 +126,11 @@ export class FeishuLink {
   async connect() {
     const c = this.cfg;
     if (!c?.appSecret) return;
-    await this.channel?.disconnect().catch(() => {});
+    // Each connect or unbind starts a new generation; a connection from an older one is closed, not kept.
+    const gen = (this.gen = (this.gen || 0) + 1);
+    const old = this.channel;
+    this.channel = null;
+    await old?.disconnect().catch(() => {});
     this.status = 'connecting';
     this.error = '';
     this.#changed();
@@ -140,35 +144,43 @@ export class FeishuLink {
       handshakeTimeoutMs: 15000,
       loggerLevel: 1,
       policy: this.#policy(),
+      // One message is one request: never merge neighbouring messages into one.
+      safety: { batch: { text: { delayMs: 0, maxMessages: 1 }, media: { delayMs: 0, maxItems: 1 } } },
     });
     ch.on({
       message: (m) => this.onMessage(m).catch((e) => this.#fail(e)),
       cardAction: (e) => this.onCard(e).catch((err) => this.#fail(err)),
       botAdded: (e) => this.onAdded(e).catch((err) => this.#fail(err)),
       error: (e) => this.#fail(e),
-      reconnecting: () => ((this.status = 'connecting'), this.#changed()),
-      reconnected: () => ((this.status = 'on'), (this.error = ''), this.#changed()),
+      reconnecting: () => this.channel === ch && ((this.status = 'connecting'), this.#changed()),
+      reconnected: () => this.channel === ch && ((this.status = 'on'), (this.error = ''), this.#changed()),
     });
-    this.channel = ch;
     try {
       await ch.connect();
+      if (gen !== this.gen) return void ch.disconnect().catch(() => {});
+      this.channel = ch;
       this.status = 'on';
       if (ch.botIdentity?.name && ch.botIdentity.name !== c.botName) c.botName = ch.botIdentity.name;
     } catch (e) {
+      ch.disconnect().catch(() => {});
+      if (gen !== this.gen) return;
       this.status = 'error';
       this.#fail(e);
     }
     this.#changed();
   }
 
-  /** Only the owner may DM the bot; in groups, only the bound group, and only when @-mentioned. */
+  /** Only the owner may DM the bot; in groups, only the bound group. */
   #policy() {
     const c = this.cfg || {};
-    return { dmMode: 'allowlist', dmAllowlist: c.ownerOpenId ? [c.ownerOpenId] : [], groupAllowlist: c.chatId ? [c.chatId] : [], requireMention: true };
+    // An empty allowlist would let every group in; until a group is bound, none is.
+    // Mentions are checked here instead of by the SDK, so plain replies inside a request thread still arrive.
+    return { dmMode: 'allowlist', dmAllowlist: c.ownerOpenId ? [c.ownerOpenId] : ['ou_none'], groupAllowlist: c.chatId ? [c.chatId] : ['oc_none'], requireMention: false };
   }
 
   async unbind() {
     this.cancel();
+    this.gen = (this.gen || 0) + 1;
     await this.channel?.disconnect().catch(() => {});
     this.channel = null;
     this.status = 'off';
@@ -202,12 +214,16 @@ export class FeishuLink {
     const text = String(m.content || '').replace(/@_user_\d+/g, '').trim();
     if (!text) return;
     const d = this.store.data;
+    const owner = this.cfg?.ownerOpenId;
+    const canApprove = !!owner && m.senderId === owner;
     const root = m.rootId || m.threadId || null;
     // A message in an existing request thread.
     const topic = root && d.topics.find((x) => x.feishu && (x.feishu.rootId === root || (m.threadId && x.feishu.threadId === m.threadId)));
+    // In a group, a new request needs an @mention; replies inside a request thread do not.
+    if (m.chatType === 'group' && !topic && !m.mentionedBot) return;
     if (topic) {
       const open = d.todos.filter((t) => t.topicId === topic.id && !['done', 'closed'].includes(t.phase));
-      const quoted = d.todos.find((t) => t.feishu?.cardId && t.feishu.cardId === m.replyToMessageId);
+      const quoted = d.todos.find((t) => t.topicId === topic.id && t.feishu?.cardId && t.feishu.cardId === m.replyToMessageId);
       const target = quoted && !['done', 'closed'].includes(quoted.phase) ? quoted : open.length === 1 ? open[0] : null;
       if (target) {
         this.runner.reply(target, text);
@@ -231,14 +247,14 @@ export class FeishuLink {
         await this.channel.addReaction(m.messageId, 'OK').catch(() => {});
         return;
       }
-      return this.chief.handle(text, { topicId: topic.id });
+      return this.chief.handle(text, { topicId: topic.id, canApprove });
     }
     // A new request: its own topic, answered in a thread under this message.
     const tp = { id: id('tp'), title: '', archived: false, createdAt: now(), updatedAt: now(), feishu: { chatId: m.chatId, rootId: m.messageId, threadId: m.threadId || null, from: m.senderName || '' } };
     d.topics.push(tp);
     this.#changed();
     await this.channel.addReaction(m.messageId, 'OnIt').catch(() => {});
-    return this.chief.handle(text, { topicId: tp.id });
+    return this.chief.handle(text, { topicId: tp.id, canApprove });
   }
 
   /** A button on a todo card. Only the owner decides. */
@@ -247,7 +263,8 @@ export class FeishuLink {
     if (c?.ownerOpenId && e.operator.openId !== c.ownerOpenId) return;
     const v = e.action?.value || {};
     const t = this.store.data.todos.find((x) => x.id === v.todo);
-    if (!t) return;
+    // Only the todo's own card counts, not an old or copied one.
+    if (!t || !t.feishu?.cardId || e.messageId !== t.feishu.cardId) return;
     const ok = { confirm: 'confirm', done: 'review', retry: 'failed' }[v.do] === t.phase;
     if (!ok) return this.#card(t); // stale button: just show the current state
     if (v.do === 'confirm') this.runner.confirm(t);
@@ -270,7 +287,17 @@ export class FeishuLink {
   async #forward(m) {
     const tp = this.#topicOf(m.topicId);
     if (!tp || this.status !== 'on' || m.role !== 'chief') return;
-    if (m.todoIds?.length && !m.error) return; // the todo card already shows it
+    if (m.todoIds?.length && !m.error) {
+      // New todos get their card right away, even before they start; status lines are left to the cards.
+      for (const tid of m.todoIds) {
+        const t = this.store.data.todos.find((x) => x.id === tid);
+        if (t) {
+          t.topicId ||= tp.id;
+          await this.#card(t);
+        }
+      }
+      return;
+    }
     await this.channel.send(tp.feishu.chatId, { markdown: m.text.replace(/#(\d+)/g, '`#$1`') }, { replyTo: tp.feishu.rootId, replyInThread: true });
   }
 
