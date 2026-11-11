@@ -414,6 +414,9 @@ export function SettingsPage({ state, theme, setTheme, lang, setLang, font, setF
               <Row label={t.autoStart}>
                 <Switch label={t.autoStart} checked={s.autoStart} onChange={(v) => set({ autoStart: v })} />
               </Row>
+              <Row label={t.leadFirst} sub={t.leadFirstHint}>
+                <Switch label={t.leadFirst} checked={s.leadFirst !== false} onChange={(v) => set({ leadFirst: v })} />
+              </Row>
               <Row label={t.planFirstDefault}>
                 <Switch label={t.planFirstDefault} checked={s.planFirst} onChange={(v) => set({ planFirst: v })} />
               </Row>

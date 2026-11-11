@@ -154,6 +154,7 @@ function ChecksEditor({ project }: { project: Project }) {
     accept: !!project.autopilot?.accept,
     maxFiles: project.autopilot?.maxFiles || 0,
     protectedPaths: (project.protectedPaths || []).join('\n'),
+    knowledge: (project.knowledge || []).join('\n'),
     backlogFile: project.backlog?.file || '',
     backlogOpen: project.backlog?.maxOpen || 1,
     upstreamUrl: project.upstream?.url || '',
@@ -177,6 +178,7 @@ function ChecksEditor({ project }: { project: Project }) {
     pushBase: v.pushBase,
     autopilot: { ...(project.autopilot || {}), accept: v.accept, maxFiles: v.maxFiles },
     protectedPaths: lines(v.protectedPaths),
+    knowledge: lines(v.knowledge),
     backlog: v.backlogFile.trim() ? { ...(project.backlog || {}), file: v.backlogFile.trim(), maxOpen: v.backlogOpen } : null,
     upstream: v.upstreamUrl.trim() ? { ...(project.upstream || {}), url: v.upstreamUrl.trim(), branch: v.upstreamBranch.trim() || 'main', every: v.upstreamEvery } : null,
   });
@@ -251,6 +253,13 @@ function ChecksEditor({ project }: { project: Project }) {
               <small>{t.protectedPathsHint}</small>
             </label>
             <textarea className="checks-edit" rows={3} value={v.protectedPaths} placeholder={'deploy/*\n.github/workflows/*\n*.env'} onChange={(e) => setV({ ...v, protectedPaths: e.target.value })} aria-label={t.protectedPaths} />
+          </div>
+          <div className="g-row stack">
+            <label className="g-label">
+              <span>{t.knowledge}</span>
+              <small>{t.knowledgeHint}</small>
+            </label>
+            <textarea className="checks-edit" rows={3} value={v.knowledge} placeholder={'~/notes/product.md\n~/notes/meetings/'} onChange={(e) => setV({ ...v, knowledge: e.target.value })} aria-label={t.knowledge} />
           </div>
           <Row label={t.backlogFile} sub={project.backlog?.lastError || (project.backlog?.left != null ? `${project.backlog.left} ${t.backlogLeft}` : t.backlogHint)}>
             <input className="mono" value={v.backlogFile} placeholder="docs/BACKLOG.md" onChange={(e) => setV({ ...v, backlogFile: e.target.value })} aria-label={t.backlogFile} />

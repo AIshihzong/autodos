@@ -2,6 +2,7 @@
 import { id, now } from './store.js';
 import { runtimes, resolveRuntime } from './runtimes.js';
 import { memoryBlock } from './quality.js';
+import { knowledgeBlock, knowledgeFiles } from './lead.js';
 import { refOf } from './git.js';
 import { nextRun } from './rules.js';
 import { retroStats, retroText } from './retro.js';
@@ -174,10 +175,22 @@ export class Chief {
     this.busy = true;
     this.store.changed();
     try {
-      const plan = await this.#split(text, projectId);
+      const plan = await this.#split(text, projectId, topicId);
+      // A reply that answers a question an agent is waiting on goes to that todo, not into a new one.
+      const answered = [];
+      for (const a of canApprove && Array.isArray(plan.answers) ? plan.answers : []) {
+        const t = d.todos.find((x) => x.number === Number(a?.todo));
+        const said = String(a?.text || text).trim();
+        if (!t || !said || ['done', 'closed'].includes(t.phase)) continue;
+        this.runner.reply(t, t.phase === 'asking' ? `Answer to your question “${t.question?.text || ''}”: ${said}` : said);
+        answered.push(t);
+      }
+      if (answered.length && !plan.todos?.length) return say(plan.reply || (cn ? `已转给 ${answered.map((t) => '#' + t.number).join('、')}，继续处理。` : `Passed to ${answered.map((t) => '#' + t.number).join(', ')}; they carry on.`), { todoIds: answered.map((t) => t.id) });
       // A question or small talk gets an answer, not a todo.
       if (!plan.todos?.length) return say(plan.reply || this.#intro(cn));
-      const created = plan.todos.map((p) => this.#create(p, projectId, topicId));
+      // The request names no project: the lead picks the one it belongs to.
+      const pid = projectId || d.projects.find((p) => p.name === String(plan.project || '').trim())?.id || null;
+      const created = plan.todos.map((p) => this.#create(p, pid, topicId));
       const list = created.map((t) => `#${t.number} ${t.title} → ${this.store.agent(t.agentId)?.name || '—'}`).join('\n');
       const reply =
         plan.reply ||
@@ -213,28 +226,38 @@ export class Chief {
     return t;
   }
 
-  async #split(text, projectId) {
+  async #split(text, projectId, topicId) {
     const d = this.store.data;
     const runtimeId = resolveRuntime(d.settings.chiefRuntime);
-    if (runtimeId === 'demo') return isChat(text) ? { todos: [] } : { todos: splitRequest(text) };
     const agents = d.agents.map((a) => `- ${a.name}: ${a.role}`).join('\n');
-    const prompt = `You are the lead of a small software team. Turn the person's request into 1-6 independent todos that can run in parallel, and assign each to the best teammate.
+    const named = d.projects.find((p) => p.name && text.includes(p.name));
+    const proj = this.store.project(projectId) || named || (d.projects.length === 1 ? d.projects[0] : null) || d.projects.find((p) => knowledgeFiles(p).length) || d.projects[0];
+    const projects = d.projects.map((p) => `- ${p.name}: ${p.path}${knowledgeFiles(p).length ? ` · background: ${knowledgeFiles(p).map((f) => f.split('/').pop()).join(', ')}` : ''}`).join('\n');
+    const convo = d.chief.filter((m) => m.topicId === topicId).slice(-9, -1).map((m) => `${m.role === 'user' ? 'Client' : 'You'}: ${m.text.slice(0, 600)}`).join('\n');
+    const waiting = d.todos.filter((t) => t.phase === 'asking' && t.question).slice(0, 12).map((t) => `- #${t.number} ${t.title}: ${t.question.text}`).join('\n');
+    const mem = memoryBlock(proj);
+    const know = knowledgeBlock(proj);
+    const prompt = `You are the dev lead (开发主管) of a professional software team, and its requirements expert. The person is the CLIENT: they bring ideas, problems and product decisions. You own every technical matter (environments, repositories, branches, tools, tests, implementation) and never ask the client about those. Turn the client's request into 1-6 independent todos that can run in parallel, and assign each to the best teammate. Write each todo's description so an engineer can act without coming back: what to change, where it likely lives, and up to 3 acceptance points a person could see with their own eyes.
 
 Team:
 ${agents}
 
-${memoryBlock(this.store.project(projectId) || d.projects[0]) ? memoryBlock(this.store.project(projectId) || d.projects[0]) + '\n\n' : ''}Request:
+Projects:
+${projects || '(none)'}
+${projectId ? `The client is looking at project ${proj?.name}; file the work there.` : 'Put the work in the project it belongs to (by the background and the request), and name it in "project".'}
+
+${mem ? mem + '\n\n' : ''}${know ? know + '\n\n' : ''}${convo ? `Conversation so far:\n${convo}\n\n` : ''}${waiting ? `Questions agents are waiting on:\n${waiting}\n\nIf the new message answers one of these (even loosely, e.g. "the current repository is fine"), put it in "answers" and file no new todo for it. If it hands the decision to you ("you decide", "lead, please confirm"), make the call yourself from the background and put your decision in "answers".\n\n` : ''}Request:
 ${text}
 
-If the message is a question, a greeting or small talk rather than a piece of work, answer it briefly in "reply" and return "todos": [].
+If the message is an idea, a problem report or a question rather than a clear piece of work, act as the requirements expert: answer in "reply" using the project background (what already exists, related past decisions, risks), restate the need as a requirement with up to 3 observable acceptance points, and end with at most ONE product question for the client, with your recommended answer. Return "todos": [] in that case. For a greeting or small talk, answer briefly and return "todos": [].
 
 Answer with JSON only, no prose and no code fence:
-{"reply": "one short sentence to the person, in the language they wrote in", "todos": [{"title": "imperative, under 80 chars", "description": "what done looks like", "agent": "exact teammate name", "labels": ["feature"|"bug"|"infra"|"docs"|...]}]}`;
-    const project = this.store.project(projectId) || d.projects[0];
+{"reply": "to the client, in the language they wrote in", "project": "exact project name for new todos", "answers": [{"todo": 123, "text": "answer for that todo's question"}], "todos": [{"title": "imperative, under 80 chars", "description": "what done looks like", "agent": "exact teammate name", "labels": ["feature"|"bug"|"infra"|"docs"|...]}]}`;
     try {
-      const res = await runtimes[runtimeId].run({ prompt, kind: 'chief', cwd: project?.path || this.store.dir, settings: d.settings });
+      const res = await runtimes[runtimeId].run({ prompt, kind: 'chief', cwd: proj?.path || this.store.dir, settings: d.settings });
       const json = extractJson(res.text);
-      if (json?.todos?.length) return json;
+      // Work to file, an answer to pass on, or a reply that deliberately files nothing (a discussion, a question).
+      if (json && (json.todos?.length || json.answers?.length || (Array.isArray(json.todos) && String(json.reply || '').trim()))) return json;
     } catch (e) {
       this.say(`(${runtimeId} could not plan this, falling back to a simple split: ${e.message.slice(0, 160)})`);
     }

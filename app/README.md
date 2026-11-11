@@ -56,6 +56,10 @@ Webhooks need a public address (a tunnel such as `cloudflared` to this Mac). `/h
 
 **Question cards**: when a choice is genuinely yours, an agent stops with a question and options (phase *Question*, column *Needs you*); click an option or write your own answer and it continues.
 
+**The dev lead goes first** (Settings: *Dev lead handles technical questions first*, on by default). An agent's question, a change at Review with open findings or failing checks, and a failed run go to the dev lead before you hear about them; the card shows *Dev lead on it* meanwhile. The lead reads the todo, project memory and the project background, then answers the question, sends the findings back to the author with instructions, or retries a fixable failure. It hands you only what is yours: what the product does for its users when the background does not settle it, spending money, accounts and keys, and steps outside the repository that cannot be undone. Then you get one plain question with options and its recommendation. It never accepts or merges, at most three lead rounds per todo, and a technical decision worth keeping goes into project memory.
+
+**Project background** (Projects → *project* → Settings, or `"knowledge"` in `autodos.json` with paths inside the repository): files or folders of Markdown the lead and agents read: what the product is, who uses it, decisions so far. The lead also uses it as the requirements expert in the conversation: an idea or a problem gets a reply that ties it to what exists, restates it as a requirement with up to three acceptance points you could see with your own eyes, and asks at most one product question.
+
 **Notification channels** (Settings): Feishu/Lark and DingTalk bots (with optional signing secret), WeCom, Slack or any JSON webhook. Only public https addresses are allowed, redirects are not followed, and webhook URLs are never sent back to the browser.
 
 ## Merge queue

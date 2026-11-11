@@ -63,6 +63,14 @@ export function parseConfig(text) {
       case 'protectedPaths':
         out[k] = list(v);
         break;
+      case 'knowledge': {
+        // Only files inside the repository: the file must not point agents at anything else on this machine.
+        const all = list(v);
+        out.knowledge = all.filter((f) => okFile(f));
+        if (out.knowledge.length < all.length) warnings.push('knowledge paths must be inside the repository; others ignored');
+        break;
+      }
+        break;
       case 'delivery':
         out.delivery = v === 'pr' ? 'pr' : 'merge';
         break;
@@ -387,7 +395,7 @@ export class Autopilot {
     const { text, sha, from } = await this.#configText(project);
     const { config: c, warnings } = parseConfig(text);
     const d = this.store.data;
-    for (const k of ['baseBranch', 'branchTemplate', 'prTitle', 'setup', 'preview', 'checks', 'protectedPaths', 'delivery', 'pushBase', 'autopilot']) if (k in c) project[k] = c[k];
+    for (const k of ['baseBranch', 'branchTemplate', 'prTitle', 'setup', 'preview', 'checks', 'protectedPaths', 'knowledge', 'delivery', 'pushBase', 'autopilot']) if (k in c) project[k] = c[k];
     if ('upstream' in c) project.upstream = c.upstream ? { ...(project.upstream?.url === c.upstream.url ? project.upstream : {}), ...c.upstream } : null;
     if ('backlog' in c) project.backlog = c.backlog ? { ...(project.backlog || {}), ...c.backlog } : null;
     if (c.memory) {

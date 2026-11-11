@@ -303,6 +303,132 @@ test('question cards: an agent can stop to ask, and an answer resumes it', async
   await waitFor(async () => (await phaseOf(t.number)) === 'review', 20000);
 });
 
+test('dev lead: answers a technical question itself, so the person is not asked', async () => {
+  const { runtimes } = await import('./runtimes.js');
+  const orig = runtimes.demo.run;
+  const prompts = [];
+  const know = path.join(tmp, 'knowledge-lead');
+  fs.mkdirSync(know, { recursive: true });
+  fs.writeFileSync(path.join(know, 'profile.md'), 'The header always uses the new layout since the October redesign.\n');
+  const dir = path.join(tmp, 'proj-lead');
+  fs.mkdirSync(dir, { recursive: true });
+  const { body: p } = await call('POST', '/projects', { path: dir, name: 'lead-proj' });
+  await call('PATCH', `/projects/${p.id}`, { knowledge: [know] });
+  runtimes.demo.run = async (o) => {
+    prompts.push(o);
+    if (o.kind === 'chief' && /made of AI agents/.test(o.prompt)) return { text: '{"action":"answer","message":"Switch to the new one: the background says so.","remember":"Header: new layout","why":"in the background"}', usage: {} };
+    return orig(o);
+  };
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Redesign header [ask]', projectId: p.id, start: true });
+    const done = await waitFor(async () => {
+      const x = (await call('GET', `/todos/${t.number}`)).body;
+      return x.phase === 'review' && x;
+    }, 25000);
+    assert.ok(done.messages.some((m) => m.role === 'lead' && /new one/.test(m.text)), 'the lead answered on the todo');
+    const lead = prompts.find((o) => o.kind === 'chief' && /made of AI agents/.test(o.prompt));
+    assert.match(lead.prompt, /October redesign/, 'the lead read the project background');
+    assert.match(lead.prompt, /Keep the old layout or switch/, 'the lead saw the question');
+    assert.ok(prompts.some((o) => o.kind === 'build' && o.prompt.includes(path.join(know, 'profile.md'))), 'agents are pointed at the background files');
+    const st = (await call('GET', '/state')).body;
+    assert.ok(!st.chief.some((m) => (m.todoIds || []).includes(done.id) && /拍板|needs your decision/.test(m.text)), 'the person was not asked');
+    assert.ok(st.projects.find((x) => x.id === p.id).memory.decisions.some((d) => d.text === 'Header: new layout'), 'the lead kept the decision');
+  } finally {
+    runtimes.demo.run = orig;
+  }
+});
+
+test('dev lead: hands a product decision to the person in plain words', async () => {
+  const { runtimes } = await import('./runtimes.js');
+  const orig = runtimes.demo.run;
+  runtimes.demo.run = async (o) => {
+    if (o.kind === 'chief' && /made of AI agents/.test(o.prompt)) return { text: '{"action":"escalate","client":"页头用新样式还是旧样式？我建议新样式。","options":["新样式","旧样式"],"why":"product look"}', usage: {} };
+    return orig(o);
+  };
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Restyle footer [ask]', projectId: null, start: true });
+    const asked = await waitFor(async () => {
+      const x = (await call('GET', `/todos/${t.number}`)).body;
+      return x.phase === 'asking' && !x.stage && x;
+    }, 20000);
+    assert.equal(asked.question.text, '页头用新样式还是旧样式？我建议新样式。');
+    assert.deepEqual(asked.question.options, ['新样式', '旧样式']);
+    assert.match(asked.question.original, /Keep the old layout/);
+    const st = (await call('GET', '/state')).body;
+    assert.ok(st.chief.some((m) => (m.todoIds || []).includes(asked.id) && /新样式还是旧样式/.test(m.text)), 'the person is told, with the plain question');
+    await call('POST', `/todos/${t.number}/action`, { action: 'answer', text: '新样式' });
+    await waitFor(async () => (await phaseOf(t.number)) === 'review', 20000);
+  } finally {
+    runtimes.demo.run = orig;
+  }
+});
+
+test('dev lead: open review findings go back to the author with instructions', async () => {
+  const { runtimes } = await import('./runtimes.js');
+  const orig = runtimes.demo.run;
+  let reviews = 0;
+  runtimes.demo.run = async (o) => {
+    if (o.kind === 'review') {
+      reviews++;
+      return { text: reviews === 1 ? '{"summary":"one gap","findings":[{"severity":"medium","file":"a.js","line":3,"title":"Missing check","detail":"x","fix":"ask"}]}' : '{"summary":"ok","findings":[]}', usage: {} };
+    }
+    if (o.kind === 'chief' && /made of AI agents/.test(o.prompt)) return { text: '{"action":"revise","message":"Add the missing check in a.js and a test for it.","why":"real gap"}', usage: {} };
+    return orig(o);
+  };
+  const repo = path.join(tmp, 'repo-lead-review');
+  fs.mkdirSync(repo);
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: repo, stdio: 'pipe' }).toString();
+  g('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'a.js'), 'x\n');
+  g('add', '.');
+  g('commit', '-qm', 'init');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  await call('PATCH', `/projects/${p.id}`, { checks: ['true'] });
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Tidy a.js', projectId: p.id, start: true });
+    const x = await waitFor(async () => {
+      const y = (await call('GET', `/todos/${t.number}`)).body;
+      return y.phase === 'review' && !y.stage && reviews >= 2 && y;
+    }, 30000);
+    assert.ok(x.messages.some((m) => m.role === 'lead' && /missing check/i.test(m.text)), 'the lead sent the finding back');
+    assert.equal(x.review.findings.length, 0, 'the second review is clean');
+  } finally {
+    runtimes.demo.run = orig;
+  }
+});
+
+test('lead chat: a reply to a waiting question goes to that todo; new work lands in the project the lead names', async () => {
+  const { runtimes } = await import('./runtimes.js');
+  const orig = runtimes.demo.run;
+  const dir = path.join(tmp, 'proj-chat-pick');
+  fs.mkdirSync(dir, { recursive: true });
+  const { body: p } = await call('POST', '/projects', { path: dir, name: 'picked-proj' });
+  await call('PATCH', '/settings', { leadFirst: false });
+  let ask;
+  runtimes.demo.run = async (o) => {
+    if (o.kind === 'chief' && /Questions agents are waiting on/.test(o.prompt) && ask) return { text: JSON.stringify({ reply: '好的', answers: [{ todo: ask, text: 'Switch to the new one' }], todos: [] }), usage: {} };
+    if (o.kind === 'chief' && /Turn the client's request/.test(o.prompt) && /Add a dark mode/.test(o.prompt)) return { text: JSON.stringify({ reply: 'ok', project: 'picked-proj', todos: [{ title: 'Add a dark mode', description: 'x' }] }), usage: {} };
+    return orig(o);
+  };
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Pick a header [ask]', projectId: null, start: true });
+    await waitFor(async () => (await phaseOf(t.number)) === 'asking');
+    ask = t.number;
+    const { body: tp } = await call('POST', '/topics', { title: 'answers' });
+    await call('POST', '/chief', { text: 'the new one is fine', topicId: tp.id });
+    await waitFor(async () => (await phaseOf(t.number)) === 'review', 20000);
+    const st = (await call('GET', '/state')).body;
+    assert.ok(!st.todos.some((x) => x.title === 'the new one is fine'), 'the reply did not become a todo');
+    ask = null;
+    await call('POST', '/chief', { text: 'Add a dark mode', topicId: tp.id });
+    const made = await waitFor(async () => (await call('GET', '/state')).body.todos.find((x) => x.title === 'Add a dark mode'));
+    assert.equal(made.projectId, p.id, 'filed under the project the lead named');
+  } finally {
+    runtimes.demo.run = orig;
+    await call('PATCH', '/settings', { leadFirst: true });
+  }
+});
+
 test('channels: SSRF guard rejects private addresses', async () => {
   const { isPrivateAddress } = await import('./channels.js');
   for (const ip of ['127.0.0.1', '10.1.2.3', '192.168.0.1', '172.20.0.1', '169.254.169.254', '::1', 'fd00::1', '::ffff:127.0.0.1']) assert.equal(isPrivateAddress(ip), true, ip);

@@ -525,6 +525,11 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
             const a = state.agents.find((x) => x.id === m.agentId);
             return (
               <div key={m.id} className={`msg ${m.role} ${m.error ? 'err' : ''}`}>
+                {m.role === 'lead' && (
+                  <div className="msg-head">
+                    <strong>{t.devLead}</strong>
+                  </div>
+                )}
                 {m.role === 'agent' && (
                   <div className="msg-head">
                     <Avatar name={a?.name} color={a?.color} size={18} />

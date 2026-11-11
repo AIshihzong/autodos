@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Store, id, now } from './store.js';
 import { Runner, PHASES } from './runner.js';
 import { Chief, newTodo, pickAgent, labelsFor } from './chief.js';
+import { Lead } from './lead.js';
 import { detectRuntimes } from './runtimes.js';
 import { diagnose, fix as fixCheck, fixJobs } from './doctor.js';
 import { FeishuLink } from './feishu.js';
@@ -35,6 +36,7 @@ class HttpError extends Error {
 export function createApp({ dataDir } = {}) {
   const store = new Store(dataDir);
   const runner = new Runner(store);
+  runner.lead = new Lead(store, runner);
   const chief = new Chief(store, runner);
   const feishu = new FeishuLink({ store, runner, chief, publicUrl: () => store.data.settings.publicUrl || '' });
   const clients = new Set();
