@@ -458,6 +458,8 @@ export class Runner extends EventEmitter {
       t.revision = null;
       delete t.capacity;
       const ask = parseAsk(res.text);
+      // A turn that ends in a question or a plan has no quality gates, but may have written elsewhere all the same.
+      if (ask || kind === 'plan') await this.#outside(t, { agent, cwd, ctrl, started });
       if (ask) {
         // The agent stopped for a decision: show a question card, resume when answered.
         t.question = { text: ask.text, options: ask.options, at: now() };

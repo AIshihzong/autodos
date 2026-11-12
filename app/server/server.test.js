@@ -1849,3 +1849,49 @@ test('outside: without a lead the next turn is still told to move the work back,
     runtimes.demo.run = orig;
   }
 });
+
+test('outside: files the agent itself wrote elsewhere block acceptance until moved back, and a turn that ends in a question is looked at too', async () => {
+  // The lead cannot accept while tool-written files lie outside; a file merely seen in a watched folder is a hint.
+  const at = { phase: 'review', files: ['a.txt'], messages: [], outside: { cwd: '/w', paths: [{ path: '/elsewhere/out.txt', source: 'tool' }] } };
+  const blocked = leadOptions(at, {}, {});
+  assert.ok(!blocked.allowed.includes('approve') && blocked.allowed.includes('send_back'));
+  assert.match(blocked.blocks.join(';'), /outside the working directory that were not moved back \(\/elsewhere\/out\.txt\)/);
+  assert.ok(leadOptions({ ...at, outside: { cwd: '/w', paths: [{ path: '/main/x.txt', source: 'scan' }] } }, {}, {}).allowed.includes('approve'));
+  // Written elsewhere, then stopped to ask: found as that turn ends, and the turn after the answer is told to move it.
+  const repo = mkRepo('repo-outside-ask');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  const orig = runtimes.demo.run;
+  const prompts = [];
+  const stray = path.join(repo, 'draft.txt');
+  runtimes.demo.run = async (o) => {
+    if (o.kind !== 'build' || !/Stray then ask/.test(o.title || o.prompt)) return orig(o);
+    prompts.push(o.prompt);
+    const usage = { inputTokens: 1, outputTokens: 1, costUsd: 0 };
+    if (prompts.length === 1) {
+      fs.writeFileSync(stray, 'd\n');
+      o.onTool?.({ name: 'Write', input: { file_path: stray } });
+      return { text: 'One thing is yours.\n```ask\nquestion: Blue or green?\n- Blue\n- Green\n```', sessionId: null, usage, simulated: true };
+    }
+    return { text: 'ok', sessionId: null, usage, simulated: true };
+  };
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Stray then ask', projectId: p.id, start: true });
+    const asked = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return x.phase === 'asking' && x;
+    }, 30000);
+    assert.deepEqual(asked.outside.paths, [{ path: fs.realpathSync(stray), source: 'tool' }]);
+    assert.ok(asked.messages.some((m) => m.kind === 'outside'));
+    await call('POST', `/todos/${t.number}/action`, { action: 'answer', text: 'Blue' });
+    const after = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return x.phase === 'review' && x;
+    }, 30000);
+    assert.ok(prompts[1].includes('The last turn left files outside') && prompts[1].includes(fs.realpathSync(stray)));
+    assert.equal(after.outside.paths.length, 1, 'not moved: still outside after the next turn');
+    assert.ok(!leadOptions(after, srv.store.project(p.id), srv.store.data.settings).allowed.includes('approve'));
+    await call('POST', `/todos/${t.number}/action`, { action: 'close' });
+  } finally {
+    runtimes.demo.run = orig;
+  }
+});

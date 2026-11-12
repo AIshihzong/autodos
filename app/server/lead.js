@@ -50,6 +50,10 @@ export function leadOptions(t, project, settings = {}, others = []) {
   // The acceptance checklist: an item without evidence, or one the engineer reports as not met, is not delivered.
   const missing = missingProof(t);
   if (missing.length) blocks.push(missingLine(missing));
+  // Files the engineer's own tool calls wrote outside the working directory are not in the change: nothing to accept
+  // until they are moved back. (What only changed in a watched folder meanwhile may be someone else's: a hint, no block.)
+  const stray = (t.outside?.paths || []).filter((x) => x.source === 'tool');
+  if (stray.length) blocks.push(`the engineer wrote files outside the working directory that were not moved back (${stray.slice(0, 3).map((x) => x.path).join(', ')}${stray.length > 3 ? ', …' : ''})`);
   const failed = failedItems(t);
   if (failed.length) blocks.push(`the engineer reports checklist item${failed.length > 1 ? 's' : ''} ${failed.join(', ')} as not met`);
   return { allowed: blocks.length ? ['send_back', 'escalate'] : ['approve', 'send_back', 'escalate'], blocks, owner };
