@@ -21,6 +21,7 @@ import { Previews, detectPreview } from './preview.js';
 import { Delivery } from './github.js';
 import { serveEvidence } from './evidence.js';
 import { Autopilot } from './autopilot.js';
+import { DailyRetro, dailyStats } from './daily.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(here, '..', 'dist');
@@ -65,6 +66,8 @@ export function createApp({ dataDir } = {}) {
   runner.workers = workers;
   const autopilot = new Autopilot(store, runner, rules, newTodo);
   attachChannels(store, runner);
+  const daily = new DailyRetro(store, chief);
+  chief.daily = daily;
 
   const snapshot = () => {
     const d = store.data;
@@ -146,6 +149,12 @@ export function createApp({ dataDir } = {}) {
     if (method === 'POST' && res === 'doctor' && rid && sub === 'fix')
       // When an install finishes, look for the agents again so the board can use them at once.
       return fixCheck(rid, () => (detectRuntimes(true), broadcast('doctor', { at: Date.now() }), store.changed()), store.data.settings);
+    // The daily run retro: GET shows the figures without posting; POST writes and posts one now (and files what it can fix).
+    if (res === 'retro' && rid === 'daily') {
+      const hours = Math.max(1, Math.min(24 * 14, Number(body?.hours ?? url.searchParams.get('hours')) || 24));
+      if (method === 'GET') return dailyStats(store.data, { hours, selfId: daily.project()?.id || null });
+      if (method === 'POST') return daily.run({ manual: true, hours, topicId: body.topicId || null });
+    }
     if (method === 'GET' && res === 'retro') return retroStats(store.data, Math.max(1, Math.min(90, Number(url.searchParams.get('days')) || 7)));
     if (method === 'GET' && res === 'check-path') {
       const dir = url.searchParams.get('path') || '';
@@ -705,11 +714,12 @@ export function createApp({ dataDir } = {}) {
     previews.stopAll();
     delivery.close();
     autopilot.close();
+    daily.close();
     workers.close();
     rules.close();
     store.flush();
   });
-  return { server, store, runner, chief, lead, feishu, delivery, previews, workers, rules, autopilot };
+  return { server, store, runner, chief, lead, feishu, delivery, previews, workers, rules, autopilot, daily };
 }
 
 export function startServer({ port = Number(process.env.PORT) || 4747, host = '127.0.0.1', dataDir } = {}) {

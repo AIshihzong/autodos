@@ -163,6 +163,7 @@ export class Chief {
     this.runner = runner;
     this.busy = false;
     this.listeners = []; // called with every message the lead says (Feishu forwards them)
+    this.daily = null; // the daily run retro (daily.js), set by the app
     this.analyze = null; // optional stand-in for the analyst's runtime call: (prompt, project) => text
     this.judgeSchedule = null; // optional stand-in for the "is this sentence a schedule?" model call: (prompt, text) => text
     runner.on('phase', (t, from) => {
@@ -235,6 +236,8 @@ export class Chief {
       return this.confirmRequirement(card);
     }
 
+    // The daily run retro, asked for by hand: counted by code, no model, answered in this conversation.
+    if (this.daily && /^(daily (run )?retro|run retro|每日复盘|今日复盘|日复盘|运行复盘)/i.test(text.trim())) return void this.daily.run({ manual: true, topicId, cn });
     if (/^(weekly )?retro(spective)?\b|^(周回顾|每周回顾|回顾|复盘)/i.test(text.trim())) return say(await this.#retro(cn));
     // Only a short single sentence can set a schedule; a long request or a list that mentions "every day" is a
     // normal requirement (intent.js). Before a rule is made the customer is told in one sentence what it will be.
