@@ -14,6 +14,8 @@ export const UNKNOWN_RESET_WAIT_MS = [5, 15, 30, 60].map((m) => m * 60_000);
 export const RESET_MARGIN_MS = 30_000;
 /** A reading of what is left counts for this long when it does not say when its window ends. */
 const READING_FRESH_MS = 30 * 60_000;
+/** Where a reading goes that does not name its window. */
+const DEFAULT_WINDOW = 'default';
 
 /** How close a todo is to done. Lower runs first. */
 export const NEAR_DONE = 0; // has been at Review: only fixes, checks or the review are left
@@ -111,8 +113,8 @@ export class Quota extends EventEmitter {
     const said = parseReset(message);
     if (said) return said + this.marginMs;
     // The message did not say, but the runtime reported the window's end along the way.
-    const r = this.#of(runtimeId)?.reading;
-    return r?.resetsAt > Date.now() && r.status === 'rejected' ? r.resetsAt + this.marginMs : 0;
+    const ends = this.#windows(runtimeId).filter((r) => r.status === 'rejected' && r.resetsAt > Date.now()).map((r) => r.resetsAt);
+    return ends.length ? Math.max(...ends) + this.marginMs : 0;
   }
 
   /**
@@ -152,7 +154,9 @@ export class Quota extends EventEmitter {
     const used = typeof info.utilization === 'number' && info.utilization >= 0 ? info.utilization : null;
     const resetsAt = Number(info.resetsAt) > 0 ? Number(info.resetsAt) * 1000 : 0;
     const was = this.low(runtimeId);
-    q.reading = { at: Date.now(), status: String(info.status || ''), remaining: used === null ? null : Math.max(0, 1 - used), resetsAt };
+    // One reading per window (5 hours, 7 days, …): a roomy week must not hide a nearly spent five hours.
+    q.readings ||= {};
+    q.readings[typeof info.rateLimitType === 'string' && info.rateLimitType ? info.rateLimitType : DEFAULT_WINDOW] = { at: Date.now(), status: String(info.status || ''), remaining: used === null ? null : Math.max(0, 1 - used), resetsAt };
     if (this.low(runtimeId) !== was) {
       this.#arm(runtimeId);
       this.store.changed();
@@ -166,13 +170,25 @@ export class Quota extends EventEmitter {
     return q?.until > Date.now() ? q.until : 0;
   }
 
-  /** The runtime's own latest figure says little is left of the window that is running now. */
-  low(runtimeId) {
-    const r = this.#of(runtimeId)?.reading;
-    if (!r) return false;
+  /** The latest reading of every window that is still running. Data from before windows were kept apart had one reading. */
+  #windows(runtimeId) {
+    const q = this.#of(runtimeId);
+    if (!q) return [];
     const at = Date.now();
-    if (r.resetsAt ? r.resetsAt <= at : at - r.at > READING_FRESH_MS) return false;
-    return r.remaining === null ? r.status === 'allowed_warning' || r.status === 'rejected' : r.remaining < LOW_REMAINING;
+    const all = { ...(q.reading ? { [DEFAULT_WINDOW]: q.reading } : {}), ...(q.readings || {}) };
+    return Object.values(all).filter((r) => (r.resetsAt ? r.resetsAt > at : at - r.at <= READING_FRESH_MS));
+  }
+
+  /** The windows of which little is left, the one with the least left first. */
+  #lowWindows(runtimeId) {
+    return this.#windows(runtimeId)
+      .filter((r) => (r.remaining === null ? r.status === 'allowed_warning' || r.status === 'rejected' : r.remaining < LOW_REMAINING))
+      .sort((a, b) => (a.remaining ?? 0) - (b.remaining ?? 0));
+  }
+
+  /** The runtime's own latest figures say little is left of a window that is running now. */
+  low(runtimeId) {
+    return this.#lowWindows(runtimeId).length > 0;
   }
 
   /**
@@ -194,7 +210,10 @@ export class Quota extends EventEmitter {
       const state = this.throttled(runtime);
       const q = this.#of(runtime);
       if (state === 'paused') out.push({ runtime, state, until: new Date(q.until).toISOString(), exact: !!q.exact });
-      else if (state === 'low') out.push({ runtime, state, until: q.reading.resetsAt ? new Date(q.reading.resetsAt).toISOString() : '', remaining: q.reading.remaining });
+      else if (state === 'low') {
+        const least = this.#lowWindows(runtime)[0];
+        out.push({ runtime, state, until: least.resetsAt ? new Date(least.resetsAt).toISOString() : '', remaining: least.remaining });
+      }
     }
     return out;
   }
@@ -205,7 +224,8 @@ export class Quota extends EventEmitter {
     const q = this.#of(runtimeId);
     if (!q) return;
     const at = Date.now();
-    const ends = [q.until, this.low(runtimeId) ? q.reading.resetsAt || q.reading.at + READING_FRESH_MS : 0].filter((x) => x > at);
+    // Each low window that ends is a reason to look again; the timer arms itself for the next one.
+    const ends = [q.until, ...this.#lowWindows(runtimeId).map((r) => r.resetsAt || r.at + READING_FRESH_MS)].filter((x) => x > at);
     if (!ends.length) return;
     const timer = setTimeout(() => {
       this.#arm(runtimeId); // armed again if it was extended, or for the next end

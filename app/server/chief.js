@@ -154,6 +154,9 @@ Answer with JSON only, no prose and no code fence:
 {"reply": "what you say to the customer, in the language they wrote in, plain words, no technical terms", "small": false, "requirement": {"title": "", "problem": "", "scope": [], "outOfScope": [], "acceptance": [], "assumptions": [], "refs": []} or null, "todos": [{"title": "imperative, under 80 chars", "description": "as described above", "agent": "exact teammate name", "labels": ["feature"|"bug"|"infra"|"docs"|...]}]}`;
 }
 
+/** What handling a message returns when it has to wait for the quota. */
+const WAITING = Symbol('waiting for the quota');
+
 export class Chief {
   constructor(store, runner) {
     this.store = store;
@@ -165,6 +168,37 @@ export class Chief {
       this.#onPhase(t, from);
       this.#onRequirement(t);
     });
+    // What the customer wrote while our quota was used up is taken up when it is back (and after a restart).
+    runner.quota?.on('resume', () => this.#drain());
+    setImmediate(() => this.#drain());
+  }
+
+  /**
+   * Our quota is used up, so this message cannot be analysed now. The customer is told nothing and nothing is
+   * filed from a rough guess: the message waits, in the order it arrived, and is analysed when the quota is back.
+   */
+  #park({ text, projectId, topicId, canApprove, canConfirm, at }) {
+    const d = this.store.data;
+    d.chiefWaiting ||= [];
+    d.chiefWaiting.push({ id: id('cw'), text, projectId, topicId, canApprove, canConfirm, at });
+    d.chiefWaiting.sort((a, b) => a.at.localeCompare(b.at));
+    this.store.changed();
+  }
+
+  /** Take up the waiting messages, oldest first, each one once. Stops at the first that runs into the limit again. */
+  async #drain() {
+    if (this.draining) return;
+    this.draining = true;
+    try {
+      for (;;) {
+        const q = this.store.data.chiefWaiting?.[0];
+        if (!q) break;
+        const waits = (await this.#work(q.text, { ...q, parked: q })) === WAITING;
+        if (waits) break;
+      }
+    } finally {
+      this.draining = false;
+    }
   }
 
   /** The topic a message belongs to: the given one, else the newest open topic (created if none). */
@@ -198,7 +232,8 @@ export class Chief {
     tp.archived = false;
     tp.updatedAt = now();
     topicId = tp.id;
-    d.chief.push({ id: id('c'), role: 'user', text, at: now(), topicId });
+    const said = { id: id('c'), role: 'user', text, at: now(), topicId };
+    d.chief.push(said);
     // No project picked: work it out instead of asking or defaulting to the first one, and keep the conversation there.
     const chosen = !this.store.project(projectId);
     const project = this.store.project(projectId) || pickProject(d.projects, d.todos, text, tp);
@@ -269,10 +304,36 @@ export class Chief {
       return say(cn ? `已把你的回答交给 #${todo.number}，它接着做。${more}` : `Passed your answer to #${todo.number}; it carries on.${more}`, { todoIds: [todo.id] });
     }
 
+    return this.#work(text, { projectId, topicId, canApprove, canConfirm, at: said.at, where });
+  }
+
+  /** Analyse a request and act on it. `parked` is its entry in the waiting list when it is taken up from there. */
+  async #work(text, { projectId, topicId, canApprove = true, canConfirm = true, at, where = '', parked = null }) {
+    const d = this.store.data;
+    const cn = zh(text);
+    const say = (msg, extra = {}) => this.say(msg, { ...extra, topicId });
+    const card = pendingRequirement(this.store, topicId);
+    // Earlier messages still wait for the quota: this one goes behind them, never past them.
+    if (!parked && d.chiefWaiting?.length) {
+      this.#park({ text, projectId, topicId, canApprove, canConfirm, at });
+      this.#drain();
+      return WAITING;
+    }
     this.busy = true;
     this.store.changed();
+    let waits = false;
+    // Taken up: off the list before anything is said or filed, so it can never be handled twice.
+    const taken = () => {
+      if (parked && !waits) d.chiefWaiting = (d.chiefWaiting || []).filter((x) => x.id !== parked.id);
+    };
     try {
       const plan = await this.#split(text, projectId, topicId, card);
+      if (plan.waiting) {
+        waits = true;
+        if (!parked) this.#park({ text, projectId, topicId, canApprove, canConfirm, at });
+        return WAITING;
+      }
+      taken();
       // More than a small fix, in a project with an analyst: a card for the customer to confirm, nothing built yet.
       if (plan.requirement && plan.todos?.length) {
         const r = upsertRequirement(this.store, { existing: card, req: plan.requirement, todos: plan.todos, projectId, topicId, origin: text });
@@ -296,6 +357,7 @@ export class Chief {
     } catch (e) {
       say((cn ? '出错了：' : 'Something went wrong: ') + e.message, { error: true });
     } finally {
+      taken(); // also when it went wrong: it is not tried a second time
       this.busy = false;
       this.store.changed();
     }
@@ -388,15 +450,18 @@ export class Chief {
   async #split(text, projectId, topicId, card = null) {
     const d = this.store.data;
     const runtimeId = resolveRuntime(d.settings.chiefRuntime);
+    const quota = this.runner.quota;
     const analyst = this.store.project(projectId) || d.projects[0];
     if (runtimeId === 'demo' && !(this.analyze && analyst?.analyst)) return isChat(text) ? { todos: [] } : { todos: splitRequest(text) };
     const agents = d.agents.map((a) => `- ${a.name}: ${a.role}`).join('\n');
     if (analyst?.analyst) {
       // A project with an analyst: a conversation about requirements, not a one-shot split.
       const history = d.chief.filter((m) => m.topicId === topicId && !m.error).slice(-13, -1);
+      if (quota?.pausedUntil(runtimeId)) return { waiting: true };
       try {
         const prompt = analystPrompt({ agents, project: analyst, history, text, card });
         const out = this.analyze ? await this.analyze(prompt, analyst) : (await runtimes[runtimeId].run({ prompt, kind: 'chief', cwd: analyst.path || this.store.dir, settings: d.settings })).text;
+        quota?.ok(runtimeId);
         const json = extractJson(out);
         if (json && (json.reply || json.todos?.length)) {
           const todos = Array.isArray(json.todos) ? json.todos.filter((x) => x?.title).slice(0, 6) : [];
@@ -406,8 +471,9 @@ export class Chief {
           return { reply: String(json.reply || ''), todos, requirement: gate && todos.length ? req : null };
         }
       } catch (e) {
-        // Our own quota running out is not the customer's to hear about: the simple split goes on quietly.
-        if (!this.runner.quota?.hit(runtimeId, e.message)) this.say(`(${runtimeId} could not answer as the analyst, falling back to a simple split: ${e.message.slice(0, 160)})`);
+        // Our own quota running out is not the customer's to hear about, and no reason to skip the analyst: the request waits.
+        if (quota?.hit(runtimeId, e.message)) return { waiting: true };
+        this.say(`(${runtimeId} could not answer as the analyst, falling back to a simple split: ${e.message.slice(0, 160)})`);
       }
       return isChat(text) ? { todos: [] } : { todos: splitRequest(text) };
     }
@@ -424,12 +490,15 @@ If the message is a question, a greeting or small talk rather than a piece of wo
 Answer with JSON only, no prose and no code fence:
 {"reply": "one short sentence to the person, in the language they wrote in", "todos": [{"title": "imperative, under 80 chars", "description": "what done looks like", "agent": "exact teammate name", "labels": ["feature"|"bug"|"infra"|"docs"|...]}]}`;
     const project = this.store.project(projectId) || d.projects[0];
+    if (quota?.pausedUntil(runtimeId)) return { waiting: true };
     try {
       const res = await runtimes[runtimeId].run({ prompt, kind: 'chief', cwd: project?.path || this.store.dir, settings: d.settings });
+      quota?.ok(runtimeId);
       const json = extractJson(res.text);
       if (json?.todos?.length) return json;
     } catch (e) {
-      if (!this.runner.quota?.hit(runtimeId, e.message)) this.say(`(${runtimeId} could not plan this, falling back to a simple split: ${e.message.slice(0, 160)})`);
+      if (quota?.hit(runtimeId, e.message)) return { waiting: true };
+      this.say(`(${runtimeId} could not plan this, falling back to a simple split: ${e.message.slice(0, 160)})`);
     }
     return isChat(text) ? { todos: [] } : { todos: splitRequest(text) };
   }
