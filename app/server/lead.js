@@ -183,7 +183,7 @@ export function demoLead(t, { allowed }, rounds) {
   }
   if (gate === 'confirm') return { decision: 'approve', why: 'The plan covers the request.' };
   if (gate === 'failed') return rounds < 1 ? { decision: 'retry', text: 'Look at the error above, fix what caused it and try again.', why: 'A failure the team can fix.' } : { decision: 'escalate', why: 'It failed again after a retry.', ask: `#${t.number} keeps failing. Should the team keep trying or drop it?`, options: ['Keep trying', 'Drop it'], recommend: '' };
-  if (gate === 'review' && t.outside?.paths?.length && rounds < 2 && allowed.includes('send_back')) return { decision: 'send_back', text: moveBackText(t), why: 'The work was written outside the directory the task was given.' };
+  if (gate === 'review' && t.outside?.paths?.some((x) => x.source === 'tool') && rounds < 2 && allowed.includes('send_back')) return { decision: 'send_back', text: moveBackText(t), why: 'The work was written outside the directory the task was given.' };
   if (allowed.includes('approve')) {
     const open = (t.review?.findings || []).filter((f) => f.severity !== 'low');
     if (!open.length) return { decision: 'approve', why: 'Checks passed and the review left nothing open.' };

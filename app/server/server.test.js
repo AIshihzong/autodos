@@ -11,8 +11,8 @@ import { isConfirm, isDrop, requirementText } from './requirements.js';
 import { leadOptions, leadPrompt, parseLead, ownerHits } from './lead.js';
 import { parseConfig } from './autopilot.js';
 import { runtimes } from './runtimes.js';
-import { classifyCheck, toolKey } from './quality.js';
-import { outsideWrites, toolPaths, ignoredRoots, workdirLine, moveBackText } from './outside.js';
+import { classifyCheck, toolKey, againstBaseline } from './quality.js';
+import { outsideWrites, toolPaths, toolNames, ignoredRoots, workdirLine, moveBackText } from './outside.js';
 import { parseAcceptance, buildChecklist, checklistBlock, parseProof, checkProof, hasText, missingProof, sendBackText } from './checklist.js';
 
 process.env.AUTODOS_ALLOW_LOCAL_CHANNELS = '1';
@@ -1893,5 +1893,206 @@ test('outside: files the agent itself wrote elsewhere block acceptance until mov
     await call('POST', `/todos/${t.number}/action`, { action: 'close' });
   } finally {
     runtimes.demo.run = orig;
+  }
+});
+
+test('checks: a crash is held against the clean base: the change\'s own missing module or syntax error is a failed check, a script that crashes there too is the tool', async () => {
+  // The check script needs lib.js, which is fine where the work starts.
+  const files = { 'a.txt': 'a\n', 'lib.js': 'module.exports = 1;\n', 'check.js': "require('./lib');\n" };
+  const mk = async (name, over = {}) => {
+    const repo = mkRepo(name, { ...files, ...over });
+    const { body: p } = await call('POST', '/projects', { path: repo });
+    await call('PATCH', `/projects/${p.id}`, { checks: ['node check.js'] });
+    return { repo, p };
+  };
+  const tools = (p) => srv.store.data.todos.filter((x) => x.toolKey && x.projectId === p.id);
+  const atReview = (n) =>
+    waitFor(async () => {
+      const x = await todoOf(n);
+      return x.phase === 'review' && x;
+    }, 90000);
+  await call('PATCH', '/settings', { verifyAttempts: 1 });
+  try {
+    // (a) The change points the code at a module that does not exist: by its output alone this looks like a broken tool.
+    const a = await mk('repo-base-a');
+    assert.match(classifyCheck({ ok: false, code: 1, output: "Error: Cannot find module './gone'\nRequire stack:\n- lib.js\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1225:15)\nNode.js v22.3.0" }).why, /crashed by itself/);
+    const ta = await runTodo(a.p.id, 'Breaks the import', { 'lib.js': "module.exports = require('./gone');\n" });
+    // (c) The change has a syntax error.
+    const c = await mk('repo-base-c');
+    const tc = await runTodo(c.p.id, 'Breaks the syntax', { 'lib.js': 'module.exports = function ( {\n' });
+    const da = await atReview(ta.number);
+    assert.equal(da.checks.passed, false, 'a failed check');
+    assert.ok(!da.checks.broken, 'not the tool');
+    assert.equal(da.checks.results[0].causedByChange, true);
+    assert.ok(!da.checks.results[0].broken);
+    assert.match(da.checks.results[0].output, /Cannot find module[\s\S]*runs to a result on a clean checkout[\s\S]*the change itself made it crash/);
+    assert.equal(da.checks.fixes, 1, 'the agent was sent to fix it');
+    assert.ok(da.messages.some((m) => m.kind === 'fix'));
+    assert.deepEqual(da.checkLog.map((x) => x.firstTry), [false]);
+    assert.ok(da.messages.some((m) => /Checks still failing after 1 fix round: node check\.js/.test(m.text)));
+    assert.equal(tools(a.p).length, 0, 'no todo to repair a tool that is not broken');
+    assert.ok(!leadOptions(da, srv.store.project(a.p.id), srv.store.data.settings).allowed.includes('approve'));
+    const dc = await atReview(tc.number);
+    assert.equal(dc.checks.passed, false);
+    assert.ok(!dc.checks.broken && !dc.checks.results[0].broken);
+    assert.match(dc.checks.results[0].output, /SyntaxError/);
+    assert.equal(dc.checks.fixes, 1);
+    assert.equal(tools(c.p).length, 0);
+    // (b) The check script crashes the same way where the work started: the tool, whatever the change is.
+    const b = await mk('repo-base-b', { 'check.js': "require('./not-on-this-machine');\n" });
+    const tb = await runTodo(b.p.id, 'Innocent change', { 'b.txt': 'b\n' });
+    const db = await atReview(tb.number);
+    assert.equal(db.checks.results[0].broken, true);
+    assert.equal(db.checks.fixes, 0);
+    assert.ok(!db.messages.some((m) => m.kind === 'fix'));
+    assert.equal(tools(b.p).length, 1);
+    assert.equal(db.checks.broken[0].todo, tools(b.p)[0].number);
+    // The comparison leaves nothing behind: no extra worktree of the repository, no temp checkout.
+    for (const r of [a.repo, b.repo, c.repo]) assert.equal(sh(r, 'worktree', 'list').split('\n').filter((l) => /autodos-baseline-/.test(l)).length, 0);
+    // What is certain without comparing is not re-run, and stays the tool's even when only the change triggers it.
+    const hard = await againstBaseline(a.repo, sh(a.repo, 'rev-parse', 'HEAD'), [{ command: 'true', ok: false, code: 127, broken: true, why: 'exit 127', feature: 'exit 127' }]);
+    assert.equal(hard[0].broken, true);
+    // The comparison cannot be made (no such commit): it stays the tool's.
+    const lost = await againstBaseline(a.repo, '0000000000000000000000000000000000000001', [{ command: 'node check.js', ok: false, code: 1, broken: true, soft: true, why: 'x', feature: 'crash x', output: '' }]);
+    assert.equal(lost[0].broken, true);
+    // The same holds where the merge queue re-checks on the latest base.
+    const soft = () => [{ command: 'node check.js', ok: false, code: 1, broken: true, soft: true, why: 'it crashed by itself: Error: Cannot find module', feature: 'crash', output: 'Error: Cannot find module' }];
+    assert.equal((await againstBaseline(a.repo, sh(a.repo, 'rev-parse', 'HEAD'), soft()))[0].causedByChange, true);
+    assert.equal((await againstBaseline(b.repo, sh(b.repo, 'rev-parse', 'HEAD'), soft()))[0].broken, true);
+    for (const x of [ta, tb, tc]) await call('POST', `/todos/${x.number}/action`, { action: 'close' });
+  } finally {
+    await call('PATCH', '/settings', { verifyAttempts: 2 });
+  }
+});
+
+test('outside: a path a shell command only mentions is not the agent\'s write: an older file someone else just changed is a hint and does not block; a file the command created does', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'autodos-shell-')));
+  const mk = (p, text = 'x') => (fs.mkdirSync(path.dirname(p), { recursive: true }), fs.writeFileSync(p, text), p);
+  const cwd = path.join(root, 'worktrees', 'todo-1');
+  mk(path.join(cwd, 'inside.txt'));
+  // Another project: its files were there long before this turn.
+  const theirs = mk(path.join(root, 'other', 'config.json'), '{}');
+  const listed = mk(path.join(root, 'other', 'docs', 'notes.md'));
+  await new Promise((r) => setTimeout(r, 1600));
+  const since = Date.now();
+  // Someone else edits them while the turn runs; the agent only reads them.
+  fs.appendFileSync(theirs, '\n');
+  fs.appendFileSync(listed, '\n');
+  // The agent creates a file outside with a redirect, and edits an older one with an edit tool.
+  const made = mk(path.join(root, 'elsewhere', 'out.txt'));
+  const tools = [
+    { name: 'Bash', input: { command: `cat ${theirs} && ls ${path.dirname(listed)}` } },
+    { name: 'Bash', input: { command: `echo result > ${made}` } },
+  ];
+  const found = await outsideWrites({ cwd, tools, dirs: [], since, ignore: [] });
+  assert.deepEqual(found, [
+    { path: made, source: 'tool' },
+    { path: theirs, source: 'scan' },
+    { path: listed, source: 'scan' },
+  ]);
+  assert.deepEqual(toolNames([...tools, { name: 'Edit', input: { file_path: theirs } }], cwd).find((x) => x.path === theirs), { path: theirs, via: 'edit' }, 'an edit tool\'s write is the agent\'s, whatever else names the file');
+  assert.equal((await outsideWrites({ cwd, tools: [{ name: 'Edit', input: { file_path: theirs } }], dirs: [], since, ignore: [] }))[0].source, 'tool');
+  // Only reading: a hint for the lead, acceptance stays open, and nothing is in the "have to be moved back" list.
+  const read = await outsideWrites({ cwd, tools: tools.slice(0, 1), dirs: [], since, ignore: [] });
+  assert.deepEqual(read.map((x) => x.source), ['scan', 'scan']);
+  const hint = { phase: 'review', title: 'Read only', files: ['a.txt'], messages: [], outside: { cwd, paths: read } };
+  assert.ok(leadOptions(hint, {}, {}).allowed.includes('approve'));
+  const soft = moveBackText(hint);
+  assert.ok(!/have to be moved back/.test(soft) && soft.includes(theirs));
+  assert.match(soft, /They may not be yours: move one only if you are sure it belongs to this task, otherwise do not touch it/);
+  assert.match(leadPrompt(hint, {}, leadOptions(hint, {}, {})), new RegExp(`${theirs.replace(/[/.]/g, '\\$&')} \\(seen\\)`));
+  // Created by the command: blocks, and is asked back; the other files are listed apart from it.
+  const both = { ...hint, outside: { cwd, paths: found } };
+  const opts = leadOptions(both, {}, {});
+  assert.ok(!opts.allowed.includes('approve'));
+  assert.ok(opts.blocks.join(';').includes(made) && !opts.blocks.join(';').includes(theirs));
+  const text = moveBackText(both);
+  const [must, may] = text.split('They may not be yours');
+  assert.ok(/You wrote these, and they have to be moved back/.test(must) && must.includes(made) && !must.includes(theirs));
+  assert.ok(may.includes(theirs) && may.includes(listed) && !may.split('working directory is')[0].includes(made));
+  const zhText = moveBackText({ ...both, title: '做个页面' });
+  assert.match(zhText, /必须搬回[\s\S]*可能不是你的，确认属于本任务才搬，否则不要动/);
+});
+
+test('outside: what a scan found stays on the todo for as long as the file lies there, and goes when it is moved back', async () => {
+  const repo = mkRepo('repo-outside-scan');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  const orig = runtimes.demo.run;
+  const stray = path.join(repo, 'left-here.txt'); // in the main checkout; no tool call names it
+  let turns = 0;
+  let move = false;
+  runtimes.demo.run = async (o) => {
+    if (o.kind !== 'build' || !/Scan stays/.test(o.title || o.prompt)) return orig(o);
+    turns++;
+    if (turns === 1) fs.writeFileSync(stray, 's\n');
+    else if (move) fs.renameSync(stray, path.join(o.cwd, 'left-here.txt'));
+    return { text: 'ok', sessionId: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 }, simulated: true };
+  };
+  const round = async (n) =>
+    waitFor(async () => {
+      const x = await todoOf(n);
+      return x.phase === 'review' && x;
+    }, 30000);
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Scan stays', projectId: p.id, start: true });
+    const first = await round(t.number);
+    assert.deepEqual(first.outside.paths, [{ path: fs.realpathSync(stray), source: 'scan' }]);
+    // The next turn neither touches nor moves it: it is older than that turn, and still reported, still as a hint.
+    await new Promise((r) => setTimeout(r, 1200));
+    await call('POST', `/todos/${t.number}/messages`, { text: 'Go on' });
+    const second = await waitFor(async () => turns === 2 && (await round(t.number)), 30000);
+    assert.deepEqual(second.outside.paths, [{ path: fs.realpathSync(stray), source: 'scan' }]);
+    assert.ok(leadOptions(second, srv.store.project(p.id), srv.store.data.settings).allowed.includes('approve'), 'a hint does not block');
+    assert.match(leadPrompt(second, srv.store.project(p.id), leadOptions(second, srv.store.project(p.id), srv.store.data.settings)), /left-here\.txt \(seen\)/);
+    // Moved into the working directory: gone.
+    move = true;
+    await call('POST', `/todos/${t.number}/messages`, { text: 'It is yours, move it' });
+    const third = await waitFor(async () => turns === 3 && (await round(t.number)), 30000);
+    assert.ok(!third.outside);
+    assert.ok(fs.existsSync(path.join(third.worktree, 'left-here.txt')));
+    await call('POST', `/todos/${t.number}/action`, { action: 'close' });
+  } finally {
+    runtimes.demo.run = orig;
+  }
+});
+
+test('outside: an agent on another machine is told the working-directory rule too, without this machine\'s path', async () => {
+  assert.match(workdirLine('', { remote: true }), /^The current directory is your working directory\. Everything this task creates or changes belongs inside it\. Do not write the work anywhere else/);
+  assert.ok(!workdirLine('/Users/me/wt', { remote: true }).includes('/Users/me/wt'));
+  const { runWorker } = await import('../worker/worker.js');
+  const origin = path.join(tmp, 'origin-wd.git');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  const seed = path.join(tmp, 'seed-wd');
+  execFileSync('git', ['clone', '-q', origin, seed]);
+  fs.writeFileSync(path.join(seed, 'README.md'), 'hi\n');
+  sh(seed, 'add', '.');
+  sh(seed, 'commit', '-qm', 'init');
+  sh(seed, 'push', '-q', 'origin', 'HEAD:main');
+  const proj = path.join(tmp, 'proj-remote-wd');
+  execFileSync('git', ['clone', '-q', origin, proj]);
+  const { body: p } = await call('POST', '/projects', { path: proj });
+  const { body: m } = await call('POST', '/workers', { name: 'mac-three', capacity: 1 });
+  const { body: agent } = await call('POST', '/agents', { name: 'Remote dev 2', role: 'anything', machine: 'mac-three' });
+  const workerDir = path.join(tmp, 'worker-home-wd');
+  const orig = runtimes.demo.run;
+  const prompts = [];
+  runtimes.demo.run = async (o) => {
+    if (o.cwd.startsWith(workerDir) && o.kind === 'build') prompts.push(o.prompt);
+    return orig(o);
+  };
+  const ctrl = new AbortController();
+  const done = runWorker({ hub: base, key: m.key, dir: workerDir, capacity: 1, signal: ctrl.signal, log: () => {} });
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Remote with rules', projectId: p.id, agentId: agent.id, start: true });
+    await waitFor(async () => (await phaseOf(t.number)) === 'review', 30000);
+    const local = (await todoOf(t.number)).worktree;
+    assert.equal(prompts.length >= 1, true);
+    assert.ok(prompts[0].includes('The current directory is your working directory. Everything this task creates or changes belongs inside it. Do not write the work anywhere else'), prompts[0]);
+    assert.ok(!prompts[0].includes(local) && !prompts[0].includes('Your working directory is /'), 'no path of this machine');
+    await call('POST', `/todos/${t.number}/action`, { action: 'close' });
+  } finally {
+    runtimes.demo.run = orig;
+    ctrl.abort();
+    await done.catch(() => {});
   }
 });

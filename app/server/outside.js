@@ -42,19 +42,28 @@ export function ignoredRoots(storeDir) {
 const WRITERS = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 
 /** Absolute paths this turn's tool calls name: files the edit tools wrote, and every path a shell command mentions. */
-export function toolPaths(tools = [], cwd = process.cwd()) {
+export const toolPaths = (tools = [], cwd = process.cwd()) => toolNames(tools, cwd).map((x) => x.path);
+
+/**
+ * The same, with how each path was named: `edit` for a file an edit tool wrote (the agent's own write, no doubt),
+ * `shell` for a path that merely appears in a command (it may have been read, listed or searched).
+ */
+export function toolNames(tools = [], cwd = process.cwd()) {
   const home = os.homedir();
-  const out = new Set();
+  const out = new Map();
+  let via = 'shell';
   const add = (p) => {
     let s = String(p || '').trim();
     if (!s) return;
     if (s === '~' || s.startsWith('~/')) s = path.join(home, s.slice(1));
     if (!path.isAbsolute(s)) return;
-    out.add(path.resolve(s).replace(/[.,:]+$/, ''));
+    const full = path.resolve(s).replace(/[.,:]+$/, '');
+    if (out.get(full) !== 'edit') out.set(full, via);
   };
   for (const tool of tools) {
     const input = tool?.input || {};
-    if (WRITERS.test(tool?.name || '')) {
+    via = WRITERS.test(tool?.name || '') ? 'edit' : 'shell';
+    if (via === 'edit') {
       const p = input.file_path || input.notebook_path || input.path;
       if (p) add(path.isAbsolute(String(p)) || String(p).startsWith('~') ? p : path.join(cwd, String(p)));
     } else if (typeof input.command === 'string') {
@@ -62,7 +71,7 @@ export function toolPaths(tools = [], cwd = process.cwd()) {
       for (const m of cmd.matchAll(/(?:^|[\s"'=(<>|;&:])((?:~\/|\/)[^\s"'`;|&<>()$*?{}\\]*|~(?=$|[\s"';|&)]))/g)) add(m[1]);
     }
   }
-  return [...out];
+  return [...out].map(([p, how]) => ({ path: p, via: how }));
 }
 
 /** Files under dir changed at or after `since`, a bounded walk. */
@@ -92,6 +101,14 @@ const mtime = (p) => {
     return -1;
   }
 };
+/** When the file came to be; -1 where the filesystem does not say (then it is never taken for new). */
+const born = (p) => {
+  try {
+    return fs.statSync(p).birthtimeMs || -1;
+  } catch {
+    return -1;
+  }
+};
 
 /** What changed in a project folder since then. A git checkout answers by itself (and leaves out what merges brought in). */
 async function changedIn(dir, since) {
@@ -112,21 +129,32 @@ async function changedIn(dir, since) {
  *   tools    the turn's tool calls ({ name, input }), where the runtime reports them
  *   dirs     folders watched whatever the tool calls say: the project's main checkout, the board's other projects
  *   since    when the turn started (ms); older writes are not this turn's
- *   carried  paths an earlier turn's tool calls wrote outside and that were not moved back yet
+ *   carried  what earlier turns left outside and that still lies there ({ path, source }); kept, with its source,
+ *            for as long as the file is where it was
  *   floor    nothing older than this counts at all (the todo's move to this project, see Runner.transfer)
- * Returns [{ path, source: 'tool' | 'scan' }], tool-call paths first.
+ * Returns [{ path, source }], the agent's own writes first:
+ *   'tool'  the agent wrote it, no doubt: an edit tool's file, or a file a shell command names that did not exist
+ *           before this turn. These have to be moved back before the change can be accepted.
+ *   'scan'  it changed while the turn ran, in a watched folder or at a path a command merely mentions (cat, ls):
+ *           it may be someone else's. A hint for the lead, nothing more.
  */
 export async function outsideWrites({ cwd, tools = [], dirs = [], since = 0, ignore = [], carried = [], floor = 0 }) {
   const home = real(cwd);
   const watched = [...new Set(dirs.filter(Boolean).map(real))].filter((d) => !within(d, home) && !within(home, d) && fs.existsSync(d));
   const from = Math.max(since, floor) - 1000; // file times are coarse
   const hits = new Map();
-  const hit = (p, source) => !hits.has(p) && hits.size < MAX_HITS && hits.set(p, { path: p, source });
+  // The stronger evidence wins: a path seen changing that a tool call also wrote is the agent's.
+  const hit = (p, source) => {
+    if (hits.has(p)) return void (source === 'tool' && (hits.get(p).source = 'tool'));
+    if (hits.size < MAX_HITS) hits.set(p, { path: p, source });
+  };
   const mine = (p) => !within(home, p) && !skipped(p) && (watched.some((d) => within(d, p)) || !ignore.some((r) => within(r, p)));
   // Folders a command names are only searched when they are a place of their own, not a parent of everything.
   const broad = (p) => within(p, home) || within(p, real(os.homedir())) || ignore.some((r) => within(p, r)) || watched.some((d) => within(p, d) && p !== d);
+  // A path in a shell command proves a write only when the file is new this turn; one that was there before was perhaps only read.
+  const shell = (f) => hit(f, born(f) >= from ? 'tool' : 'scan');
 
-  for (const raw of toolPaths(tools, cwd)) {
+  for (const { path: raw, via } of toolNames(tools, cwd)) {
     const p = real(raw);
     if (!mine(p)) continue;
     let st;
@@ -135,16 +163,16 @@ export async function outsideWrites({ cwd, tools = [], dirs = [], since = 0, ign
     } catch {
       continue; // named, never written (or already moved away)
     }
-    if (st.isFile() && st.mtimeMs >= from) hit(p, 'tool');
-    else if (st.isDirectory() && !broad(p)) for (const f of recent(p, from, { depth: 4 })) mine(f) && hit(f, 'tool');
+    if (st.isFile() && st.mtimeMs >= from) via === 'edit' ? hit(p, 'tool') : shell(p);
+    else if (st.isDirectory() && !broad(p)) for (const f of recent(p, from, { depth: 4 })) mine(f) && shell(f);
   }
-  // Still lying where an earlier turn put it: asked to be moved back, and it was not.
+  // Still lying where an earlier turn left it: reported until it is moved or removed, as what it was found as.
   for (const c of carried) {
     const p = real(c.path || c);
-    if (mine(p) && mtime(p) >= Math.max(floor - 1000, 0)) hit(p, 'tool');
+    if (mine(p) && mtime(p) >= Math.max(floor - 1000, 0)) hit(p, c.source === 'scan' ? 'scan' : 'tool');
   }
   for (const d of watched) for (const f of await changedIn(d, from)) hit(real(f), 'scan');
-  return [...hits.values()];
+  return [...hits.values()].sort((x, y) => (x.source === 'tool' ? 0 : 1) - (y.source === 'tool' ? 0 : 1));
 }
 
 const zh = (s) => /[一-鿿]/.test(String(s || ''));
@@ -156,18 +184,33 @@ export const outsideLine = (t) => {
   return `it wrote outside its working directory (${paths.slice(0, 3).map((x) => x.path).join(', ')}${paths.length > 3 ? `, +${paths.length - 3} more` : ''})`;
 };
 
-/** What the agent is told every turn: where it works, as an absolute path. */
-export function workdirLine(cwd) {
-  if (!cwd) return '';
-  return `Your working directory is ${cwd} (it is the current directory). Everything this task creates or changes belongs inside it. Do not write the work anywhere else: not in the project's main checkout, not in another project's folder, not in a new folder under the home directory. Files written outside it are not part of what you deliver, and you will be asked to move them back.`;
+/** What the agent is told every turn: where it works. On another machine the path is that machine's, so it is not spelled out. */
+export function workdirLine(cwd, { remote = false } = {}) {
+  const rest = "Everything this task creates or changes belongs inside it. Do not write the work anywhere else: not in the project's main checkout, not in another project's folder, not in a new folder under the home directory. Files written outside it are not part of what you deliver, and you will be asked to move them back.";
+  if (remote || !cwd) return `The current directory is your working directory. ${rest}`;
+  return `Your working directory is ${cwd} (it is the current directory). ${rest}`;
 }
 
-/** The instruction to bring stray work home, written by code. */
+/** The instruction to bring stray work home, written by code: what the agent wrote itself, and apart from it what may not be its own. */
 export function moveBackText(t, cwd = t.outside?.cwd || t.worktree || '') {
   const paths = t.outside?.paths || [];
   if (!paths.length) return '';
+  const own = paths.filter((x) => x.source !== 'scan');
+  const seen = paths.filter((x) => x.source === 'scan');
   if (zh(t.title + (t.description || ''))) {
-    return `上一轮有文件写到了分配的工作目录之外：\n${listed(paths)}\n\n这个任务的工作目录是 ${cwd}。请把其中属于这个任务的成果搬进工作目录（用移动，不要只复制；原位置不要留下副本），保持相对结构合理，然后在工作目录里重新验证。不属于这个任务的文件不要动，并在总结里说明是哪些。之后所有改动都只写在工作目录里。`;
+    return [
+      own.length ? `上一轮你把文件写到了分配的工作目录之外，必须搬回：\n${listed(own)}` : '',
+      seen.length ? `${own.length ? '另外，' : ''}下面这些文件在上一轮期间在工作目录之外发生了变化，可能不是你的，确认属于本任务才搬，否则不要动：\n${listed(seen)}` : '',
+      `这个任务的工作目录是 ${cwd || '当前目录'}。${own.length ? '把必须搬回的文件搬进工作目录（用移动，不要只复制；原位置不要留下副本），保持相对结构合理，然后在工作目录里重新验证。' : ''}在总结里说明哪些搬了、哪些不是你的没有动。之后所有改动都只写在工作目录里。`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
-  return `The last turn left files outside the working directory this task was given:\n${listed(paths)}\n\nThis task's working directory is ${cwd}. Move what belongs to this task into the working directory (move, do not just copy: leave no copy behind where it was), in a sensible place there, and verify it again from inside the working directory. Leave alone anything that is not this task's work, and say in your summary which files those are. From now on write only inside the working directory.`;
+  return [
+    own.length ? `The last turn left files outside the working directory this task was given. You wrote these, and they have to be moved back:\n${listed(own)}` : '',
+    seen.length ? `${own.length ? 'Apart from those, these' : 'These'} files changed outside the working directory while the last turn ran. They may not be yours: move one only if you are sure it belongs to this task, otherwise do not touch it:\n${listed(seen)}` : '',
+    `This task's working directory is ${cwd || 'the current directory'}. ${own.length ? 'Move what belongs to this task into the working directory (move, do not just copy: leave no copy behind where it was), in a sensible place there, and verify it again from inside the working directory. ' : ''}Say in your summary what you moved and what you left alone because it is not this task's. From now on write only inside the working directory.`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }

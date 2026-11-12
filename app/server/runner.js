@@ -6,7 +6,7 @@ import { id, now } from './store.js';
 import { runtimes, resolveRuntime, detectRuntimes } from './runtimes.js';
 import { prepareEvidence, collectEvidence } from './evidence.js';
 import { buildChecklist, checklistBlock, parseProof, checkProof, missingProof, missingLine } from './checklist.js';
-import { runCheck, runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock, changedFiles, autoFixable, protectedHits, failedChecks, brokenChecks, toolKey, REVIEW_LIMIT } from './quality.js';
+import { runCheck, runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock, changedFiles, autoFixable, protectedHits, failedChecks, brokenChecks, toolKey, againstBaseline, REVIEW_LIMIT } from './quality.js';
 import { newTodo } from './chief.js';
 import { outsideWrites, ignoredRoots, outsideLine, workdirLine, moveBackText } from './outside.js';
 import { ensureWorktree, commitAll, landBranch, removeWorktree, diffStat, diffText, diffFiles, diffTruncated, baseOf, baseRef, branchName, isGitRepo, git } from './git.js';
@@ -292,7 +292,8 @@ export class Runner extends EventEmitter {
       if (s.verify !== false && commands.length) {
         t.stage = 'verifying';
         this.store.changed();
-        const results = await runChecks(t.worktree, commands, {});
+        // A crash read off the output is held against the same command on the clean base it is about to land on.
+        const results = await againstBaseline(project.path, baseSha, await runChecks(t.worktree, commands, {}), { setup: project.setup });
         t.stage = null;
         // Whoever accepted this knew about a check tool that was already broken; one that breaks only now is news.
         const knownBroken = new Set((t.checks?.broken || []).map((b) => b.command));
@@ -790,7 +791,18 @@ export class Runner extends EventEmitter {
 
     const verify = async (maxFixes) => {
       stage('verifying');
-      let results = await runChecks(cwd, commands, { signal: ctrl.signal });
+      // A crash read off the output is held against the same command on a clean checkout of where the work started.
+      const baseline = { known: new Map(), sha: undefined };
+      const run = async () => {
+        const out = await runChecks(cwd, commands, { signal: ctrl.signal });
+        if (!out.some((r) => r.broken && r.soft) || !t.worktree || !project) return out;
+        // Where the work started: the fork point from the project's base, read in the main checkout (HEAD there is not HEAD here).
+        baseline.sha ??= await git(project.path, ['rev-parse', baseRef(t.base || (await baseOf(project.path, project)))])
+          .then((tip) => git(t.worktree, ['merge-base', 'HEAD', tip]))
+          .catch(() => '');
+        return againstBaseline(project.path, baseline.sha, out, { setup: project.setup, signal: ctrl.signal, known: baseline.known });
+      };
+      let results = await run();
       // A check whose tool broke says nothing about the work: it is no failed first try and starts no fix round.
       if (results.some((r) => !r.broken)) t.checkLog = [...(t.checkLog || []), { at: now(), firstTry: !failedChecks(results).length }].slice(-50);
       let fixes = 0;
@@ -800,7 +812,7 @@ export class Runner extends EventEmitter {
         const res = await this.#agentTurn(t, { agent, runtimeId, kind: 'build', prompt: this.#withContext(t, agent, runtimeId, fixPrompt(results)), cwd, ctrl });
         this.addMessage(t, 'agent', res.text || '(no summary)', { agentId: agent?.id, kind: 'fix' });
         stage('verifying');
-        results = await runChecks(cwd, commands, { signal: ctrl.signal });
+        results = await run();
       }
       const failed = failedChecks(results);
       const ran = results.filter((r) => !r.broken).length;
@@ -879,7 +891,8 @@ export class Runner extends EventEmitter {
       dirs,
       since: started,
       ignore: ignoredRoots(this.store.dir),
-      carried: (t.outside?.paths || []).filter((x) => x.source === 'tool'),
+      // What earlier turns left outside stays reported, as what it was found as, until the file is moved or removed.
+      carried: t.outside?.paths || [],
       // A todo that was moved here from another project: what it wrote before the move was about that place.
       floor: t.movedAt ? Date.parse(t.movedAt) : 0,
     }).catch(() => []);
@@ -989,7 +1002,7 @@ export class Runner extends EventEmitter {
   #withContext(t, agent, runtimeId, body) {
     const mem = memoryBlock(this.store.project(t.projectId));
     const cwd = agent?.machine ? '' : this.running.get(t.id)?.cwd;
-    body = [body, cwd ? `Working directory: ${cwd}. Change files only inside it.` : ''].filter(Boolean).join('\n\n');
+    body = [body, cwd ? `Working directory: ${cwd}. Change files only inside it.` : 'The current directory is your working directory. Change files only inside it.'].filter(Boolean).join('\n\n');
     if (runtimeId === 'claude' && t.sessionId) return [body, mem ? `(Current project memory)\n${mem}` : ''].filter(Boolean).join('\n\n');
     const who = agent ? `You are ${agent.name} on a small software team (${agent.role}).` : '';
     const task = `You are working on task #${t.number}: ${t.title}${t.description ? `\n\n${t.description}` : ''}`;
@@ -1004,7 +1017,7 @@ export class Runner extends EventEmitter {
       .join('\n\n');
     // Where the work goes, spelled out every turn; and what an earlier turn left elsewhere comes back first.
     const stray = t.outside?.paths?.[0]?.path;
-    const where = [kind === 'plan' || (stray && notes.includes(stray)) ? '' : moveBackText(t, cwd), workdirLine(cwd)].filter(Boolean).join('\n\n');
+    const where = [kind === 'plan' || (stray && notes.includes(stray)) ? '' : moveBackText(t, cwd), workdirLine(cwd, { remote: !cwd })].filter(Boolean).join('\n\n');
     // A resumed Claude session already remembers the conversation.
     if (t.sessionId && runtimeId === 'claude' && notes) {
       const mem = memoryBlock(this.store.project(t.projectId));

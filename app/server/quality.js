@@ -2,8 +2,10 @@
 // project checks (with fix-until-green), an independent AI review, and project memory for prompts.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { childEnv } from './runtimes.js';
+import { git } from './git.js';
 
 /** Suggest check commands from the files a project has. Nothing runs until the person saves them. */
 export function detectChecks(dir) {
@@ -125,9 +127,10 @@ export function classifyCheck(r) {
   const out = String(r.output || '');
   if (VERDICT.some((re) => re.test(out))) return null; // it reached a result, and the result is "no"
   const crash = out.split('\n').find((l) => CRASH.some((re) => re.test(l))) ?? (CRASH.some((re) => re.test(out)) ? out.split('\n').find((l) => /Error\b/.test(l)) || 'crashed' : null);
-  if (crash != null) return { why: `it crashed by itself: ${crash.trim().slice(0, 160)}`, feature: `crash ${crash}` };
+  // Read off the output, not known for sure: a change can make a healthy tool crash this way too (see againstBaseline).
+  if (crash != null) return { why: `it crashed by itself: ${crash.trim().slice(0, 160)}`, feature: `crash ${crash}`, soft: true };
   if (r.code === 1) return null; // the plain "no" of a check that prints nothing (test -f, grep -q, diff)
-  return { why: `it exited with code ${r.code} without reporting a result`, feature: `exit ${r.code}` };
+  return { why: `it exited with code ${r.code} without reporting a result`, feature: `exit ${r.code}`, soft: true };
 }
 
 /** The same breakage reads the same whichever worktree, todo or moment it happened in. */
@@ -142,7 +145,56 @@ const featureOf = (feature, dir) =>
 
 function judged(r, dir) {
   const c = classifyCheck(r);
-  return c ? { ...r, broken: true, why: c.why, feature: featureOf(c.feature, dir) } : r;
+  return c ? { ...r, broken: true, why: c.why, feature: featureOf(c.feature, dir), ...(c.soft ? { soft: true } : {}) } : r;
+}
+
+/**
+ * A crash that was only read off the output may be the change's own doing: a module it forgot to add, a syntax
+ * error, an exception it introduced. So the same command runs once more on a clean checkout of the commit the
+ * work started from (a temporary worktree, removed afterwards). Broken there too: the tool is broken. Runs to
+ * a result there (passes, or says a plain no): the change broke it, and that is a failed check like any other.
+ * When the comparison cannot be made, it stays the tool's (nothing is held against the work on a guess).
+ * What is certain without comparing (could not start, 126/127, a signal, a timeout) is never re-run.
+ */
+export async function againstBaseline(repo, sha, results, { setup = '', signal, known = new Map() } = {}) {
+  const soft = results.filter((r) => r.broken && r.soft);
+  if (!soft.length || !repo || !sha) return results;
+  let dir = '';
+  let ready = false;
+  const open = async () => {
+    if (dir) return ready;
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'autodos-baseline-'));
+    await git(repo, ['worktree', 'add', '--detach', '--force', path.join(dir, 'base'), sha]);
+    dir = path.join(dir, 'base');
+    // A fresh checkout gets what every new worktree of the project gets.
+    ready = !String(setup).trim() || (await runCheck(dir, setup, { signal, timeoutMs: 30 * 60_000 })).ok;
+    return ready;
+  };
+  try {
+    for (const r of soft) {
+      if (!known.has(r.command)) {
+        // Stopped by the person: let that through. Anything else that keeps the comparison from being made: the tool's.
+        const base = await open().then((ok) => (ok ? runCheck(dir, r.command, { signal }) : null)).catch((e) => (e.message === 'Stopped' ? Promise.reject(e) : null));
+        known.set(r.command, !!base && !base.broken);
+      }
+      if (known.get(r.command)) {
+        // The tool is fine where the work started: this is the change's failure.
+        delete r.broken;
+        delete r.feature;
+        delete r.soft;
+        r.causedByChange = true;
+        r.output = `${r.output}\n(this check runs to a result on a clean checkout of ${String(sha).slice(0, 12)}, so the change itself made it crash: ${r.why})`.trim();
+        delete r.why;
+      }
+    }
+  } finally {
+    if (dir.endsWith(`${path.sep}base`)) {
+      await git(repo, ['worktree', 'remove', '--force', dir]).catch(() => {});
+      fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+      await git(repo, ['worktree', 'prune']).catch(() => {});
+    } else if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return results;
 }
 
 /** Checks that said "no": the work's to fix. */
