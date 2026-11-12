@@ -2376,3 +2376,40 @@ test('outside: a Codex turn that adds a file to a folder already next to the pro
     await call('PATCH', '/settings', { reviewer: was.reviewer });
   }
 });
+
+test('outside: a turn that wrote elsewhere and then failed is looked at too, and the retry is told to move the work back', async () => {
+  const repo = mkRepo('repo-outside-fail');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  const orig = runtimes.demo.run;
+  const prompts = [];
+  const stray = path.join(repo, 'half-done.txt');
+  runtimes.demo.run = async (o) => {
+    if (o.kind !== 'build' || !/Fails after writing/.test(o.title || o.prompt)) return orig(o);
+    prompts.push(o.prompt);
+    if (prompts.length > 1) return { text: 'ok', sessionId: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 }, simulated: true };
+    fs.writeFileSync(stray, 'h\n');
+    o.onTool?.({ name: 'Write', input: { file_path: stray } });
+    throw new Error('the runtime fell over');
+  };
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Fails after writing', projectId: p.id, start: true });
+    const failed = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return x.phase === 'failed' && x;
+    }, 30000);
+    assert.equal(failed.error, 'the runtime fell over');
+    assert.deepEqual(failed.outside.paths, [{ path: fs.realpathSync(stray), source: 'tool' }]);
+    assert.equal(failed.messages.filter((m) => m.kind === 'outside').length, 1);
+    await call('POST', `/todos/${t.number}/messages`, { text: 'Try again' });
+    const again = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return prompts.length === 2 && x.phase === 'review' && x;
+    }, 30000);
+    assert.ok(prompts[1].includes('The last turn left files outside') && prompts[1].includes(fs.realpathSync(stray)));
+    assert.equal(again.outside.paths.length, 1, 'still there, still said');
+    assert.ok(!leadOptions(again, srv.store.project(p.id), srv.store.data.settings).allowed.includes('approve'));
+    await call('POST', `/todos/${t.number}/action`, { action: 'close' });
+  } finally {
+    runtimes.demo.run = orig;
+  }
+});

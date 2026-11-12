@@ -513,6 +513,9 @@ export class Runner extends EventEmitter {
     } catch (e) {
       t.live = '';
       t.stage = null;
+      // A turn that failed, ran out of budget or was stopped may have written elsewhere before it ended. The next
+      // turn only looks at its own time, so this one is looked at now or never.
+      if (ctrl.cwd && !ctrl.looked) await this.#outside(t, { agent, cwd: ctrl.cwd, ctrl, started, runtimeId }).catch(() => {});
       if (ctrl.steer && !ctrl.userStopped && !ctrl.overBudget) {
         // Redirected by the person: run again right away with their message.
         t.revision = kind;
@@ -888,6 +891,7 @@ export class Runner extends EventEmitter {
     // Decided: turns on another machine are not checked for writes outside the working directory. They ran on that
     // machine's disk, which this one cannot see; there the instructions alone keep the work in the working directory.
     if (agent?.machine) return;
+    ctrl.looked = true;
     const d = this.store.data;
     const project = this.store.project(t.projectId);
     // Folders another turn is working in right now (projects without worktrees) are that turn's, not this one's.
