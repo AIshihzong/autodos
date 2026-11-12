@@ -206,6 +206,36 @@ test('quota used up in an agent\'s run: the todo waits for the stated reset howe
   }
 });
 
+test('quota used up with no reset time in an agent\'s run: the board says when the next try is, and the waiting todo can be stopped by hand', async () => {
+  const real = runtimes.demo.run;
+  const waits = srv.runner.capacityWaitMs;
+  srv.runner.capacityWaitMs = [600];
+  let refused = 0;
+  runtimes.demo.run = async (a) => {
+    if (/Stoppable/.test(a.title)) throw (refused++, new Error("You've hit your limit"));
+    return real(a);
+  };
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Stoppable', start: true });
+    const waiting = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return x.capacity && x;
+    });
+    assert.equal(waiting.phase, 'queued');
+    const note = (await stateOf()).quota[0];
+    assert.ok(note.state === 'paused' && !note.exact && note.until === waiting.capacity.until, 'the board shows the waiting line with the time of the next try');
+    assert.equal((await call('POST', `/todos/${t.number}/action`, { action: 'stop' })).status, 200);
+    assert.equal(await phaseOf(t.number), 'todo');
+    await sleep(900); // past the pause: a stopped todo is not tried again
+    assert.equal(await phaseOf(t.number), 'todo');
+    assert.equal(refused, 1);
+    await call('POST', `/todos/${t.number}/action`, { action: 'close' });
+  } finally {
+    runtimes.demo.run = real;
+    srv.runner.capacityWaitMs = waits;
+  }
+});
+
 test('quota running low: what only needs verification runs before anything new, nothing new starts, and at most two new todos start at once', async () => {
   const repo = mkRepo('repo-low');
   const { body: p } = await call('POST', '/projects', { path: repo });
