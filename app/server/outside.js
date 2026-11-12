@@ -57,7 +57,7 @@ export function toolNames(tools = [], cwd = process.cwd()) {
     if (!s) return;
     if (s === '~' || s.startsWith('~/')) s = path.join(home, s.slice(1));
     if (!path.isAbsolute(s)) return;
-    const full = path.resolve(s).replace(/[.,:]+$/, '');
+    const full = path.resolve(s.replace(/[.,:]+$/, ''));
     if (out.get(full) !== 'edit') out.set(full, via);
   };
   for (const tool of tools) {
@@ -69,6 +69,9 @@ export function toolNames(tools = [], cwd = process.cwd()) {
     } else if (typeof input.command === 'string') {
       const cmd = input.command.replace(/\$\{?HOME\}?/g, home);
       for (const m of cmd.matchAll(/(?:^|[\s"'=(<>|;&:])((?:~\/|\/)[^\s"'`;|&<>()$*?{}\\]*|~(?=$|[\s"';|&)]))/g)) add(m[1]);
+      // Relative paths that climb out (../new, a/../../x) are read from the turn's working directory. `cd` is not
+      // followed: a folder a command changes into is a folder it names, and is looked into like any other.
+      for (const m of cmd.matchAll(/(?:^|[\s"'=(<>|;&:])((?:\.\.\/|(?:[^\s"'`;|&<>()$*?{}\\\/~]+\/)+\.\.\/)[^\s"'`;|&<>()$*?{}\\]*)/g)) add(path.resolve(cwd, m[1]));
     }
   }
   return [...out].map(([p, how]) => ({ path: p, via: how }));
@@ -139,8 +142,8 @@ async function changedIn(dir, since, exact = since) {
  *   since    when the turn started (ms); older writes are not this turn's
  *   carried  what earlier turns left outside and that still lies there ({ path, source }); kept, with its source,
  *            for as long as the file is where it was
- *   shallow  folders looked at one level deep for entries that are new this turn (see below); for turns whose
- *            runtime reports no tool calls
+ *   shallow  folders (the one the project lives in) looked at one level deep for entries that are new this turn,
+ *            and two levels into neighbours that changed this turn
  *   floor    nothing older than this counts at all (the todo's move to this project, see Runner.transfer)
  * Returns [{ path, source }], the agent's own writes first:
  *   'tool'  the agent wrote it, no doubt: an edit tool's file, or a file a shell command names that did not exist
@@ -158,7 +161,10 @@ export async function outsideWrites({ cwd, tools = [], dirs = [], since = 0, ign
     if (hits.has(p)) return void (source === 'tool' && (hits.get(p).source = 'tool'));
     if (hits.size < MAX_HITS) hits.set(p, { path: p, source, ...extra });
   };
-  const mine = (p) => !within(home, p) && !skipped(p) && (watched.some((d) => within(d, p)) || !ignore.some((r) => within(r, p)));
+  // Right beside the working directory counts even inside an excluded place: a worktree's neighbours live in Autodos's
+  // own data folder, and `../new` from a worktree is as much a stray as ~/projects/new.
+  const beside = path.dirname(home);
+  const mine = (p) => !within(home, p) && !skipped(p) && (watched.some((d) => within(d, p)) || within(beside, p) || !ignore.some((r) => within(r, p)));
   // Folders a command names are only searched when they are a place of their own, not a parent of everything.
   const broad = (p) => within(p, home) || within(p, real(os.homedir())) || ignore.some((r) => within(p, r)) || watched.some((d) => within(p, d) && p !== d);
   // A path in a shell command proves a write only when the file is new this turn; one that was there before was perhaps only read.
@@ -182,8 +188,10 @@ export async function outsideWrites({ cwd, tools = [], dirs = [], since = 0, ign
     if (mine(p) && mtime(p) >= Math.max(floor - 1000, 0)) hit(p, c.source === 'scan' ? 'scan' : 'tool', c.committed ? { committed: true } : {});
   }
   for (const d of watched) for (const f of await changedIn(d, from, Math.max(since, floor))) hit(real(f.path), 'scan', f.committed ? { committed: true } : {});
-  // A runtime that does not say what it ran (Codex) can write anywhere unseen. The usual place is next to the
-  // project (~/projects/new beside ~/projects/app): whatever is new there this turn, one level deep, is a hint.
+  // Not every write shows in a tool call (Codex reports none; a script can write anywhere). The usual place is next
+  // to the project (~/projects/new beside ~/projects/app): whatever is new there this turn, one level deep, is a
+  // hint; and a neighbour folder that changed this turn is looked into two levels down for files new this turn.
+  const budget = { left: 2000 };
   for (const parent of [...new Set(shallow.filter(Boolean).map(real))]) {
     if (parent === path.parse(parent).root || ignore.some((r) => within(r, parent))) continue;
     let entries = [];
@@ -194,6 +202,7 @@ export async function outsideWrites({ cwd, tools = [], dirs = [], since = 0, ign
       const p = path.join(parent, e.name);
       if (SKIP.has(e.name) || within(p, home) || watched.some((d) => within(p, d) || within(d, p)) || ignore.some((r) => within(r, p) || within(p, r))) continue;
       if (born(p) >= from) hit(p, 'scan');
+      else if (e.isDirectory() && mtime(p) >= from) for (const f of recent(p, from, { depth: 2, budget })) !ignore.some((r) => within(r, f)) && born(f) >= from && hit(f, 'scan');
     }
   }
   return [...hits.values()].sort((x, y) => (x.source === 'tool' ? 0 : 1) - (y.source === 'tool' ? 0 : 1));

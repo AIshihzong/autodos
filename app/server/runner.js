@@ -890,8 +890,6 @@ export class Runner extends EventEmitter {
     if (agent?.machine) return;
     const d = this.store.data;
     const project = this.store.project(t.projectId);
-    // A runtime that reports no tool calls: also look next to the project for what is new this turn.
-    const blind = runtimes[runtimeId]?.toolEvents === false && !(ctrl.tools || []).length;
     // Folders another turn is working in right now (projects without worktrees) are that turn's, not this one's.
     const busy = new Set([...this.running.values()].filter((c) => c !== ctrl && c.cwd).map((c) => c.cwd));
     const dirs = d.projects.map((p) => p.path).filter((p) => p && p !== cwd && !busy.has(p));
@@ -901,7 +899,8 @@ export class Runner extends EventEmitter {
       dirs,
       since: started,
       ignore: this.outsideIgnore(),
-      shallow: blind && project?.path ? [path.dirname(path.resolve(project.path))] : [],
+      // Whatever the runtime reported (Codex reports nothing): also look next to the project for what is new this turn.
+      shallow: project?.path ? [path.dirname(path.resolve(project.path))] : [],
       // What earlier turns left outside stays reported, as what it was found as, until the file is moved or removed.
       carried: t.outside?.paths || [],
       // A todo that was moved here from another project: what it wrote before the move was about that place.

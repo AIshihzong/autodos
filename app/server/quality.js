@@ -124,7 +124,8 @@ export function classifyCheck(r) {
   // The shell started and could not run what the command names. Often the machine's, but a change can do this too
   // (a script renamed, a test command pointed at something that is not there): compared against the base like a crash.
   if (r.code === 126 || r.code === 127) return { why: `the command could not be run (exit ${r.code})`, feature: `exit ${r.code}`, soft: true };
-  if (r.code > 128 && r.code < 256) return { why: `it was killed by signal ${r.code - 128} (exit ${r.code})`, feature: `signal ${r.code - 128}` };
+  // A signal the shell reports for what it ran (139: a segfault). The change's own code can die this way too: compared.
+  if (r.code > 128 && r.code < 256) return { why: `it was killed by signal ${r.code - 128} (exit ${r.code})`, feature: `signal ${r.code - 128}`, soft: true };
   if (r.code == null || r.code < 0) return { why: 'it ended without an exit code', feature: 'no exit code' };
   const out = String(r.output || '');
   if (VERDICT.some((re) => re.test(out))) return null; // it reached a result, and the result is "no"
@@ -156,8 +157,10 @@ function judged(r, dir) {
  * work started from (a temporary worktree, removed afterwards). Broken there too: the tool is broken. Runs to
  * a result there (passes, or says a plain no): the change broke it, and that is a failed check like any other.
  * When the comparison cannot be made, it stays the tool's (nothing is held against the work on a guess).
- * This goes for exit 126/127 as well: the shell ran, and what it could not find may be something the change removed.
- * What is certain without comparing (the shell itself could not start, a signal, a timeout) is never re-run.
+ * This goes for exit 126/127 as well (the shell ran, and what it could not find may be something the change removed)
+ * and for 129-255, a signal the shell passes on from what it ran (a segfault in code the change touched).
+ * What is certain without comparing (the shell itself could not start, a timeout, a signal that ended the check's
+ * own process) is never re-run.
  */
 export async function againstBaseline(repo, sha, results, { setup = '', signal, known = new Map() } = {}) {
   const soft = results.filter((r) => r.broken && r.soft);

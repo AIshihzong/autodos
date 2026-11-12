@@ -2168,7 +2168,11 @@ test('outside: a Codex turn reports no tool calls, so what is new next to the pr
   fs.writeFileSync(path.join(root, 'old-neighbour', 'touched.txt'), 'x');
   fs.mkdirSync(path.join(root, 'cache-new'));
   const args = { cwd, since, dirs: [path.join(root, 'app')], ignore: [path.join(root, 'data'), path.join(root, 'cache-new')] };
-  assert.deepEqual(await outsideWrites({ ...args, shallow: [root] }), [{ path: path.join(root, 'new'), source: 'scan' }]);
+  // (Since then a neighbour that changed this turn is looked into as well: the file new in it is a hint too.)
+  assert.deepEqual(
+    (await outsideWrites({ ...args, shallow: [root] })).sort((x, y) => x.path.localeCompare(y.path)),
+    [{ path: path.join(root, 'new'), source: 'scan' }, { path: path.join(root, 'old-neighbour', 'touched.txt'), source: 'scan' }],
+  );
   assert.deepEqual(await outsideWrites(args), [], 'only where asked for');
   assert.deepEqual(await outsideWrites({ ...args, shallow: [root], ignore: [root] }), [], 'a parent that is itself excluded is not looked at');
 
@@ -2241,4 +2245,134 @@ test('outside: a file written and committed in a watched checkout is still found
   assert.deepEqual(await outsideWrites({ cwd, dirs: [], since: later, carried: found }), found);
   fs.rmSync(path.join(main, 'stray.txt'));
   assert.deepEqual(await outsideWrites({ cwd, dirs: [], since: later, carried: found }), []);
+});
+
+test('checks: an exit code that passes on a signal (139) is held against the clean base: the change\'s crash is a failed check, a tool that dies there too is the tool', async () => {
+  const tools = (p) => srv.store.data.todos.filter((x) => x.toolKey && x.projectId === p.id);
+  const atReview = (n) =>
+    waitFor(async () => {
+      const x = await todoOf(n);
+      return x.phase === 'review' && x;
+    }, 90000);
+  for (const code of [129, 134, 139, 255]) assert.equal(classifyCheck({ ok: false, code, output: '' }).soft, true, `exit ${code} is compared`);
+  // Only these are the tool's without comparing.
+  assert.ok(!classifyCheck({ ok: false, code: null, signal: 'SIGSEGV', output: '' }).soft);
+  assert.ok(!classifyCheck({ ok: false, code: null, timedOut: true, output: '' }).soft);
+  assert.ok(!classifyCheck({ ok: false, code: -1, spawnError: 'EACCES', output: '' }).soft);
+  await call('PATCH', '/settings', { verifyAttempts: 1 });
+  try {
+    // The check dies with 139 only on what the change added; where the work started it passes.
+    const repo = mkRepo('repo-139-change');
+    const { body: p } = await call('POST', '/projects', { path: repo });
+    await call('PATCH', `/projects/${p.id}`, { checks: ["sh -c 'test ! -f crash.flag || exit 139'"] });
+    const t = await runTodo(p.id, 'Makes it segfault', { 'crash.flag': 'x\n' });
+    // The check dies with 139 whatever the change is.
+    const repo2 = mkRepo('repo-139-base');
+    const { body: q } = await call('POST', '/projects', { path: repo2 });
+    await call('PATCH', `/projects/${q.id}`, { checks: ["sh -c 'exit 139'"] });
+    const u = await runTodo(q.id, 'Innocent of the segfault', { 'u.txt': 'u\n' });
+    const dt = await atReview(t.number);
+    assert.equal(dt.checks.results[0].code, 139);
+    assert.equal(dt.checks.passed, false, 'a failed check');
+    assert.equal(dt.checks.results[0].causedByChange, true);
+    assert.ok(!dt.checks.broken && !dt.checks.results[0].broken);
+    assert.equal(dt.checks.fixes, 1, 'sent to the agent to fix');
+    assert.equal(tools(p).length, 0, 'no todo to repair a tool that works');
+    const du = await atReview(u.number);
+    assert.equal(du.checks.results[0].code, 139);
+    assert.equal(du.checks.results[0].broken, true);
+    assert.match(du.checks.broken[0].why, /signal 11 \(exit 139\)/);
+    assert.equal(du.checks.fixes, 0);
+    assert.ok(!du.messages.some((m) => m.kind === 'fix'));
+    assert.equal(tools(q).length, 1);
+    for (const x of [t, u]) await call('POST', `/todos/${x.number}/action`, { action: 'close' });
+  } finally {
+    await call('PATCH', '/settings', { verifyAttempts: 2 });
+  }
+});
+
+test('outside: a shell command that climbs out with ../ is read from the working directory: what it created there is the agent\'s write and blocks acceptance', async () => {
+  // Resolved against the turn's working directory; what stays inside is dropped; cd is not followed.
+  const names = toolNames([{ name: 'Bash', input: { command: 'mkdir -p ../new && echo x > ../new/index.html; cat src/../ok.txt a/../../up.txt ./in.txt; cd ../other && touch made-there.txt' } }], '/w/t');
+  assert.deepEqual(names.map((x) => x.path).sort(), ['/w/new', '/w/new/index.html', '/w/other', '/w/t/ok.txt', '/w/up.txt']);
+  const repo = mkRepo('repo-outside-rel');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  await call('PATCH', `/projects/${p.id}`, { lead: { decide: false } });
+  const orig = runtimes.demo.run;
+  let made = '';
+  runtimes.demo.run = async (o) => {
+    if (o.kind !== 'build' || !/Climbs out/.test(o.title || o.prompt)) return orig(o);
+    // What Claude Code reports for a Bash call, and what that command does on disk.
+    made = path.resolve(o.cwd, '../new/index.html');
+    fs.mkdirSync(path.dirname(made), { recursive: true });
+    fs.writeFileSync(made, 'x\n');
+    fs.writeFileSync(path.join(o.cwd, 'inside.txt'), 'in\n');
+    o.onTool?.({ name: 'Bash', input: { command: 'mkdir -p ../new && echo x > ../new/index.html && echo in > inside.txt' } });
+    return { text: 'Built it.', sessionId: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 }, simulated: true };
+  };
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Climbs out', projectId: p.id, start: true });
+    const done = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return x.phase === 'review' && x;
+    }, 30000);
+    assert.equal(path.dirname(path.dirname(made)), path.dirname(done.worktree), 'beside the worktree');
+    assert.deepEqual(done.outside.paths, [{ path: fs.realpathSync(made), source: 'tool' }]);
+    const opts = leadOptions(done, srv.store.project(p.id), srv.store.data.settings);
+    assert.ok(!opts.allowed.includes('approve'), 'acceptance is blocked');
+    assert.ok(opts.blocks.join(';').includes(fs.realpathSync(made)));
+    assert.match(moveBackText(done), /You wrote these, and they have to be moved back/);
+    await call('POST', `/todos/${t.number}/action`, { action: 'close' });
+  } finally {
+    runtimes.demo.run = orig;
+    if (made) fs.rmSync(path.dirname(made), { recursive: true, force: true });
+  }
+});
+
+test('outside: a Codex turn that adds a file to a folder already next to the project is reported as a hint; the folder\'s older files are not', async () => {
+  const home = path.join(tmp, 'codex-home-2');
+  const near = path.join(home, 'docs-site');
+  fs.mkdirSync(path.join(near, 'pages'), { recursive: true });
+  fs.writeFileSync(path.join(near, 'old.md'), 'old\n');
+  fs.writeFileSync(path.join(near, 'pages', 'old-page.md'), 'old\n');
+  fs.mkdirSync(path.join(home, 'quiet'));
+  fs.writeFileSync(path.join(home, 'quiet', 'old.txt'), 'old\n');
+  const repo = mkRepo(path.join('codex-home-2', 'app'));
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  const { body: agent } = await call('POST', '/agents', { name: 'Codex dev 2', role: 'anything', runtime: 'codex' });
+  const listed = detectRuntimes().find((r) => r.id === 'codex');
+  const was = { available: listed.available, run: runtimes.codex.run, ignore: srv.runner.outsideIgnore, reviewer: srv.store.data.settings.reviewer };
+  await new Promise((r) => setTimeout(r, 1600));
+  listed.available = true;
+  runtimes.codex.run = async () => {
+    fs.writeFileSync(path.join(near, 'new.md'), 'new\n'); // the folder itself changes: a new entry
+    fs.writeFileSync(path.join(near, 'pages', 'new-page.md'), 'new\n'); // one level down
+    fs.appendFileSync(path.join(near, 'old.md'), 'edited\n'); // an older file, edited
+    return { text: 'Wrote the docs.', sessionId: null, usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 } };
+  };
+  srv.runner.outsideIgnore = () => [fs.realpathSync(srv.store.dir)];
+  await call('PATCH', '/settings', { reviewer: 'off' });
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Codex in a neighbour', projectId: p.id, agentId: agent.id, start: true });
+    const done = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return x.phase === 'review' && x;
+    }, 30000);
+    const r = fs.realpathSync(near);
+    assert.deepEqual(
+      done.outside.paths.sort((x, y) => x.path.localeCompare(y.path)),
+      [{ path: path.join(r, 'new.md'), source: 'scan' }, { path: path.join(r, 'pages', 'new-page.md'), source: 'scan' }],
+      'the new files, as hints; not old.md, old-page.md or the quiet folder',
+    );
+    const project = srv.store.project(p.id);
+    const opts = leadOptions(done, project, srv.store.data.settings);
+    assert.ok(opts.allowed.includes('approve'), 'a hint does not block');
+    assert.ok(leadPrompt(done, project, opts).includes(`${path.join(r, 'new.md')} (seen)`));
+    await call('POST', `/todos/${t.number}/action`, { action: 'close' });
+  } finally {
+    listed.available = was.available;
+    runtimes.codex.run = was.run;
+    srv.runner.outsideIgnore = was.ignore;
+    await call('PATCH', '/settings', { reviewer: was.reviewer });
+  }
 });
