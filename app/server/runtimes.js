@@ -171,6 +171,9 @@ function toolHint(input = {}) {
 }
 
 const codex = {
+  // `codex exec` prints what it does as text for people; nothing here tells the runner which files or commands a
+  // turn touched. The runner makes up for it with a look at the folder next to the project (outside.js).
+  toolEvents: false,
   async run({ prompt, cwd, kind, model, signal, onText, env, settings = {} }) {
     // A private temp folder per run, so parallel runs never share an output file.
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'autodos-codex-'));

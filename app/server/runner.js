@@ -460,7 +460,7 @@ export class Runner extends EventEmitter {
       delete t.capacity;
       const ask = parseAsk(res.text);
       // A turn that ends in a question or a plan has no quality gates, but may have written elsewhere all the same.
-      if (ask || kind === 'plan') await this.#outside(t, { agent, cwd, ctrl, started });
+      if (ask || kind === 'plan') await this.#outside(t, { agent, cwd, ctrl, started, runtimeId });
       if (ask) {
         // The agent stopped for a decision: show a question card, resume when answered.
         t.question = { text: ask.text, options: ask.options, at: now() };
@@ -475,7 +475,7 @@ export class Runner extends EventEmitter {
         const proof = t.checklist ? parseProof(res.text) : null;
         this.addMessage(t, 'agent', (proof ? proof.message : res.text) || '(no summary)', { agentId: agent?.id, durationMs: Date.now() - started });
         await this.#qualityGates(t, { agent, runtimeId, cwd, ctrl });
-        await this.#outside(t, { agent, cwd, ctrl, started });
+        await this.#outside(t, { agent, cwd, ctrl, started, runtimeId });
         t.evidence = collectEvidence(cwd, path.join(this.store.dir, 'evidence', t.id));
         if (t.checklist) {
           t.proof = { ...checkProof(t.checklist, proof, t.evidence), at: now() };
@@ -557,7 +557,9 @@ export class Runner extends EventEmitter {
     if (unproven.length) return missingLine(unproven);
     if (t.proof?.failed?.length) return `the agent reports checklist item${t.proof.failed.length > 1 ? 's' : ''} ${t.proof.failed.join(', ')} as not met`;
     // Work that lies outside the working directory is not in the change set: before "nothing changed" can close it.
-    if (t.outside?.paths?.length) return outsideLine(t);
+    // A file someone committed to a watched checkout meanwhile is most likely theirs: it only holds a change that is empty.
+    const strays = t.outside?.paths || [];
+    if (strays.some((x) => !x.committed) || (strays.length && !files.length)) return outsideLine(t);
     if ((t.autoAccepted || 0) >= AUTO_ACCEPT_LIMIT) return `it already came back from the merge queue ${AUTO_ACCEPT_LIMIT} times`;
     // Nothing changed: nothing to land. For an item from the backlog that means the work was not done, which the person should see.
     if (!files.length) return t.backlogKey ? 'the agent changed nothing for this backlog item' : '';
@@ -873,15 +875,23 @@ export class Runner extends EventEmitter {
     t.stage = null;
   }
 
+  /** Places where a write is nobody's delivery (temp folders, caches, Autodos's own data). */
+  outsideIgnore = () => ignoredRoots(this.store.dir);
+
   /**
    * As a turn ends: did it write outside the working directory it was given? Looked at once, here, not watched
    * all along. What counts is what the turn's own tool calls and commands wrote elsewhere, and what changed
    * meanwhile in the project's main checkout and in the other projects on the board. Found: the todo says so,
    * the lead is told at the gate, and the next turn's instructions ask for it to be moved back.
    */
-  async #outside(t, { agent, cwd, ctrl, started }) {
-    if (agent?.machine) return; // it ran on another machine's disk
+  async #outside(t, { agent, cwd, ctrl, started, runtimeId }) {
+    // Decided: turns on another machine are not checked for writes outside the working directory. They ran on that
+    // machine's disk, which this one cannot see; there the instructions alone keep the work in the working directory.
+    if (agent?.machine) return;
     const d = this.store.data;
+    const project = this.store.project(t.projectId);
+    // A runtime that reports no tool calls: also look next to the project for what is new this turn.
+    const blind = runtimes[runtimeId]?.toolEvents === false && !(ctrl.tools || []).length;
     // Folders another turn is working in right now (projects without worktrees) are that turn's, not this one's.
     const busy = new Set([...this.running.values()].filter((c) => c !== ctrl && c.cwd).map((c) => c.cwd));
     const dirs = d.projects.map((p) => p.path).filter((p) => p && p !== cwd && !busy.has(p));
@@ -890,7 +900,8 @@ export class Runner extends EventEmitter {
       tools: ctrl.tools || [],
       dirs,
       since: started,
-      ignore: ignoredRoots(this.store.dir),
+      ignore: this.outsideIgnore(),
+      shallow: blind && project?.path ? [path.dirname(path.resolve(project.path))] : [],
       // What earlier turns left outside stays reported, as what it was found as, until the file is moved or removed.
       carried: t.outside?.paths || [],
       // A todo that was moved here from another project: what it wrote before the move was about that place.

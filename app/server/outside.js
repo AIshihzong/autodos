@@ -111,16 +111,24 @@ const born = (p) => {
 };
 
 /** What changed in a project folder since then. A git checkout answers by itself (and leaves out what merges brought in). */
-async function changedIn(dir, since) {
+async function changedIn(dir, since, exact = since) {
   const status = await git(dir, ['status', '--porcelain', '-z', '-uall']).catch(() => null);
-  if (status === null) return recent(dir, since);
+  if (status === null) return recent(dir, since).map((p) => ({ path: p }));
   const top = await git(dir, ['rev-parse', '--show-toplevel']).catch(() => dir);
-  return status
+  const here = (f) => path.join(top, f);
+  const ok = (p) => within(dir, p) && !skipped(path.relative(dir, p));
+  const open = status
     .split('\0')
     .map((l) => l.match(/^[ MADRCTU?!]{1,2} (.+)$/s)?.[1]) // "XY path"; the helper trims the first entry's leading blank
     .filter(Boolean)
-    .map((f) => path.join(top, f))
-    .filter((p) => within(dir, p) && !skipped(path.relative(dir, p)) && mtime(p) >= since);
+    .map(here)
+    .filter((p) => ok(p) && mtime(p) >= since);
+  // Written and committed straight away leaves a clean status: the commits made on the checked-out branch since
+  // then say it. Only that branch's own commits (first parent, no merges): what a merge brought in was reviewed elsewhere.
+  // Commit times are whole seconds, so the file's own time settles it: a commit from the second before the turn does not count.
+  const log = await git(dir, ['log', '--first-parent', '--no-merges', `--since=${new Date(exact - 2000).toISOString()}`, '--name-only', '--pretty=format:', '-z', 'HEAD']).catch(() => '');
+  const committed = [...new Set(log.split(/[\0\n]/).map((f) => f.trim()).filter(Boolean))].map(here).filter((p) => ok(p) && mtime(p) >= exact && !open.includes(p));
+  return [...open.map((p) => ({ path: p })), ...committed.map((p) => ({ path: p, committed: true }))];
 }
 
 /**
@@ -131,6 +139,8 @@ async function changedIn(dir, since) {
  *   since    when the turn started (ms); older writes are not this turn's
  *   carried  what earlier turns left outside and that still lies there ({ path, source }); kept, with its source,
  *            for as long as the file is where it was
+ *   shallow  folders looked at one level deep for entries that are new this turn (see below); for turns whose
+ *            runtime reports no tool calls
  *   floor    nothing older than this counts at all (the todo's move to this project, see Runner.transfer)
  * Returns [{ path, source }], the agent's own writes first:
  *   'tool'  the agent wrote it, no doubt: an edit tool's file, or a file a shell command names that did not exist
@@ -138,15 +148,15 @@ async function changedIn(dir, since) {
  *   'scan'  it changed while the turn ran, in a watched folder or at a path a command merely mentions (cat, ls):
  *           it may be someone else's. A hint for the lead, nothing more.
  */
-export async function outsideWrites({ cwd, tools = [], dirs = [], since = 0, ignore = [], carried = [], floor = 0 }) {
+export async function outsideWrites({ cwd, tools = [], dirs = [], since = 0, ignore = [], carried = [], floor = 0, shallow = [] }) {
   const home = real(cwd);
   const watched = [...new Set(dirs.filter(Boolean).map(real))].filter((d) => !within(d, home) && !within(home, d) && fs.existsSync(d));
   const from = Math.max(since, floor) - 1000; // file times are coarse
   const hits = new Map();
   // The stronger evidence wins: a path seen changing that a tool call also wrote is the agent's.
-  const hit = (p, source) => {
+  const hit = (p, source, extra = {}) => {
     if (hits.has(p)) return void (source === 'tool' && (hits.get(p).source = 'tool'));
-    if (hits.size < MAX_HITS) hits.set(p, { path: p, source });
+    if (hits.size < MAX_HITS) hits.set(p, { path: p, source, ...extra });
   };
   const mine = (p) => !within(home, p) && !skipped(p) && (watched.some((d) => within(d, p)) || !ignore.some((r) => within(r, p)));
   // Folders a command names are only searched when they are a place of their own, not a parent of everything.
@@ -169,9 +179,23 @@ export async function outsideWrites({ cwd, tools = [], dirs = [], since = 0, ign
   // Still lying where an earlier turn left it: reported until it is moved or removed, as what it was found as.
   for (const c of carried) {
     const p = real(c.path || c);
-    if (mine(p) && mtime(p) >= Math.max(floor - 1000, 0)) hit(p, c.source === 'scan' ? 'scan' : 'tool');
+    if (mine(p) && mtime(p) >= Math.max(floor - 1000, 0)) hit(p, c.source === 'scan' ? 'scan' : 'tool', c.committed ? { committed: true } : {});
   }
-  for (const d of watched) for (const f of await changedIn(d, from)) hit(real(f), 'scan');
+  for (const d of watched) for (const f of await changedIn(d, from, Math.max(since, floor))) hit(real(f.path), 'scan', f.committed ? { committed: true } : {});
+  // A runtime that does not say what it ran (Codex) can write anywhere unseen. The usual place is next to the
+  // project (~/projects/new beside ~/projects/app): whatever is new there this turn, one level deep, is a hint.
+  for (const parent of [...new Set(shallow.filter(Boolean).map(real))]) {
+    if (parent === path.parse(parent).root || ignore.some((r) => within(r, parent))) continue;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(parent, { withFileTypes: true });
+    } catch {}
+    for (const e of entries.slice(0, 2000)) {
+      const p = path.join(parent, e.name);
+      if (SKIP.has(e.name) || within(p, home) || watched.some((d) => within(p, d) || within(d, p)) || ignore.some((r) => within(r, p) || within(p, r))) continue;
+      if (born(p) >= from) hit(p, 'scan');
+    }
+  }
   return [...hits.values()].sort((x, y) => (x.source === 'tool' ? 0 : 1) - (y.source === 'tool' ? 0 : 1));
 }
 

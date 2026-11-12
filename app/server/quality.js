@@ -121,7 +121,9 @@ export function classifyCheck(r) {
   if (r.spawnError) return { why: `it could not be started (${r.spawnError})`, feature: `spawn ${r.spawnError}` };
   if (r.timedOut) return { why: 'it timed out', feature: 'timeout' };
   if (r.signal) return { why: `it was killed by ${r.signal}`, feature: `signal ${r.signal}` };
-  if (r.code === 126 || r.code === 127) return { why: `the command could not be run (exit ${r.code})`, feature: `exit ${r.code}` };
+  // The shell started and could not run what the command names. Often the machine's, but a change can do this too
+  // (a script renamed, a test command pointed at something that is not there): compared against the base like a crash.
+  if (r.code === 126 || r.code === 127) return { why: `the command could not be run (exit ${r.code})`, feature: `exit ${r.code}`, soft: true };
   if (r.code > 128 && r.code < 256) return { why: `it was killed by signal ${r.code - 128} (exit ${r.code})`, feature: `signal ${r.code - 128}` };
   if (r.code == null || r.code < 0) return { why: 'it ended without an exit code', feature: 'no exit code' };
   const out = String(r.output || '');
@@ -154,7 +156,8 @@ function judged(r, dir) {
  * work started from (a temporary worktree, removed afterwards). Broken there too: the tool is broken. Runs to
  * a result there (passes, or says a plain no): the change broke it, and that is a failed check like any other.
  * When the comparison cannot be made, it stays the tool's (nothing is held against the work on a guess).
- * What is certain without comparing (could not start, 126/127, a signal, a timeout) is never re-run.
+ * This goes for exit 126/127 as well: the shell ran, and what it could not find may be something the change removed.
+ * What is certain without comparing (the shell itself could not start, a signal, a timeout) is never re-run.
  */
 export async function againstBaseline(repo, sha, results, { setup = '', signal, known = new Map() } = {}) {
   const soft = results.filter((r) => r.broken && r.soft);

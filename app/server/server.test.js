@@ -10,7 +10,7 @@ import { splitRequest, labelsFor, analystPrompt, pickProject } from './chief.js'
 import { isConfirm, isDrop, requirementText } from './requirements.js';
 import { leadOptions, leadPrompt, parseLead, ownerHits } from './lead.js';
 import { parseConfig } from './autopilot.js';
-import { runtimes } from './runtimes.js';
+import { runtimes, detectRuntimes } from './runtimes.js';
 import { classifyCheck, toolKey, againstBaseline } from './quality.js';
 import { outsideWrites, toolPaths, toolNames, ignoredRoots, workdirLine, moveBackText } from './outside.js';
 import { parseAcceptance, buildChecklist, checklistBlock, parseProof, checkProof, hasText, missingProof, sendBackText } from './checklist.js';
@@ -1687,6 +1687,9 @@ test('outside: what a turn wrote outside its working directory is found from its
   const mk = (p, text = 'x') => (fs.mkdirSync(path.dirname(p), { recursive: true }), fs.writeFileSync(p, text), p);
   const old = (p) => (fs.utimesSync(p, new Date(Date.now() - 3600e3), new Date(Date.now() - 3600e3)), p);
   const cwd = path.join(root, 'worktrees', 'todo-1');
+  // The main checkout's first commit is from before the turn (commits made during it count, see the test further down).
+  const main = mkRepo(path.relative(tmp, path.join(root, 'main')));
+  await new Promise((r) => setTimeout(r, 600));
   const since = Date.now() - 500;
   mk(path.join(cwd, 'inside.txt'));
   const stray = mk(path.join(root, 'projects', 'new', 'index.html'));
@@ -1695,7 +1698,6 @@ test('outside: what a turn wrote outside its working directory is found from its
   const readOnly = old(mk(path.join(root, 'elsewhere', 'read.txt')));
   const cached = mk(path.join(root, 'cache', 'c.bin'));
   // The project's main checkout: one file committed long ago, one that appeared while the turn ran. Another project is a plain folder.
-  const main = mkRepo(path.relative(tmp, path.join(root, 'main')));
   const fresh = mk(path.join(main, 'fresh.txt'));
   const plain = path.join(root, 'plain');
   const plainNew = mk(path.join(plain, 'deep', 'new.md'));
@@ -2095,4 +2097,148 @@ test('outside: an agent on another machine is told the working-directory rule to
     ctrl.abort();
     await done.catch(() => {});
   }
+});
+
+test('checks: exit 127 is held against the clean base too: a test command the change pointed at nothing is a failed check, a command that was never there is the tool', async () => {
+  const tools = (p) => srv.store.data.todos.filter((x) => x.toolKey && x.projectId === p.id);
+  const atReview = (n) =>
+    waitFor(async () => {
+      const x = await todoOf(n);
+      return x.phase === 'review' && x;
+    }, 90000);
+  const pkg = (test) => JSON.stringify({ name: 'x', private: true, scripts: { test } }) + '\n';
+  assert.equal(classifyCheck({ ok: false, code: 127, output: 'sh: nope: command not found' }).soft, true, 'compared, not assumed');
+  assert.equal(classifyCheck({ ok: false, code: 126, output: '' }).soft, true);
+  // Certain without comparing: the shell never started, a signal, a timeout.
+  assert.ok(!classifyCheck({ ok: false, code: -1, spawnError: 'ENOENT', output: '' }).soft);
+  assert.ok(!classifyCheck({ ok: false, code: null, signal: 'SIGKILL', output: '' }).soft);
+  assert.ok(!classifyCheck({ ok: false, code: null, timedOut: true, output: '' }).soft);
+  await call('PATCH', '/settings', { verifyAttempts: 1 });
+  try {
+    // The change rewrites the test script to call a command that does not exist: `npm test` exits 127.
+    const repo = mkRepo('repo-127-change', { 'a.txt': 'a\n', 'package.json': pkg('node -e "process.exit(0)"') });
+    const { body: p } = await call('POST', '/projects', { path: repo });
+    await call('PATCH', `/projects/${p.id}`, { checks: ['npm test'] });
+    const t = await runTodo(p.id, 'Renames the test runner', { 'package.json': pkg('no-such-test-runner-xyz') });
+    // The check command itself was never runnable here, change or no change.
+    const repo2 = mkRepo('repo-127-base');
+    const { body: q } = await call('POST', '/projects', { path: repo2 });
+    await call('PATCH', `/projects/${q.id}`, { checks: ['no-such-check-tool-xyz --run'] });
+    const u = await runTodo(q.id, 'Innocent of the tool', { 'u.txt': 'u\n' });
+    const dt = await atReview(t.number);
+    assert.equal(dt.checks.results[0].code, 127);
+    assert.equal(dt.checks.passed, false, 'a failed check');
+    assert.equal(dt.checks.results[0].causedByChange, true);
+    assert.ok(!dt.checks.broken && !dt.checks.results[0].broken);
+    assert.equal(dt.checks.fixes, 1, 'sent to the agent to fix');
+    assert.ok(dt.messages.some((m) => m.kind === 'fix'));
+    assert.match(dt.checks.results[0].output, /command not found[\s\S]*runs to a result on a clean checkout/);
+    assert.equal(tools(p).length, 0, 'no todo to repair a tool that works');
+    const du = await atReview(u.number);
+    assert.equal(du.checks.results[0].code, 127);
+    assert.equal(du.checks.results[0].broken, true);
+    assert.match(du.checks.broken[0].why, /exit 127/);
+    assert.equal(du.checks.fixes, 0);
+    assert.ok(!du.messages.some((m) => m.kind === 'fix'));
+    assert.equal(tools(q).length, 1);
+    assert.equal(tools(q)[0].toolFor, u.number);
+    // The merge queue's re-check uses the same comparison.
+    const soft = () => [{ command: 'npm test', ok: false, code: 127, broken: true, soft: true, why: 'the command could not be run (exit 127)', feature: 'exit #', output: '' }];
+    assert.equal((await againstBaseline(repo, sh(repo, 'rev-parse', 'HEAD'), soft()))[0].causedByChange, true);
+    const soft2 = [{ ...soft()[0], command: 'no-such-check-tool-xyz --run' }];
+    assert.equal((await againstBaseline(repo2, sh(repo2, 'rev-parse', 'HEAD'), soft2))[0].broken, true);
+    for (const x of [t, u]) await call('POST', `/todos/${x.number}/action`, { action: 'close' });
+  } finally {
+    await call('PATCH', '/settings', { verifyAttempts: 2 });
+  }
+});
+
+test('outside: a Codex turn reports no tool calls, so what is new next to the project is found by a look there and the lead is told', async () => {
+  // One level, new entries only, and the excluded places stay excluded.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'autodos-shallow-')));
+  const cwd = path.join(root, 'data', 'worktrees', 'todo-1');
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(path.join(root, 'app'));
+  fs.mkdirSync(path.join(root, 'old-neighbour'));
+  fs.mkdirSync(path.join(root, 'node_modules'));
+  await new Promise((r) => setTimeout(r, 1600));
+  const since = Date.now();
+  fs.mkdirSync(path.join(root, 'new', 'deep'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'new', 'deep', 'index.html'), 'x');
+  fs.writeFileSync(path.join(root, 'old-neighbour', 'touched.txt'), 'x');
+  fs.mkdirSync(path.join(root, 'cache-new'));
+  const args = { cwd, since, dirs: [path.join(root, 'app')], ignore: [path.join(root, 'data'), path.join(root, 'cache-new')] };
+  assert.deepEqual(await outsideWrites({ ...args, shallow: [root] }), [{ path: path.join(root, 'new'), source: 'scan' }]);
+  assert.deepEqual(await outsideWrites(args), [], 'only where asked for');
+  assert.deepEqual(await outsideWrites({ ...args, shallow: [root], ignore: [root] }), [], 'a parent that is itself excluded is not looked at');
+
+  // A Codex turn builds in a new folder beside the project, like #116 in ~/projects/new: no board project, no tool call.
+  const home = path.join(tmp, 'codex-home');
+  fs.mkdirSync(home);
+  const repo = mkRepo(path.join('codex-home', 'app'));
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  const { body: agent } = await call('POST', '/agents', { name: 'Codex dev', role: 'anything', runtime: 'codex' });
+  const listed = detectRuntimes().find((r) => r.id === 'codex');
+  const was = { available: listed.available, run: runtimes.codex.run, ignore: srv.runner.outsideIgnore, reviewer: srv.store.data.settings.reviewer };
+  const stray = path.join(home, 'new');
+  let cwdSeen = '';
+  listed.available = true;
+  runtimes.codex.run = async (o) => {
+    cwdSeen = o.cwd;
+    fs.mkdirSync(stray);
+    fs.writeFileSync(path.join(stray, 'index.html'), '<h1>built here</h1>\n');
+    return { text: 'Built the page.', sessionId: null, usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 } };
+  };
+  srv.runner.outsideIgnore = () => [fs.realpathSync(srv.store.dir)]; // the test's own folders live under the temp folder
+  await call('PATCH', '/settings', { reviewer: 'off' });
+  try {
+    assert.equal(runtimes.codex.toolEvents, false);
+    const { body: t } = await call('POST', '/todos', { title: 'Codex strays', projectId: p.id, agentId: agent.id, start: true });
+    const done = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return x.phase === 'review' && x;
+    }, 30000);
+    assert.equal(done.runtime, 'codex');
+    assert.ok(cwdSeen.includes('worktrees'));
+    const hit = done.outside.paths.find((x) => x.path === fs.realpathSync(stray));
+    assert.deepEqual(hit, { path: fs.realpathSync(stray), source: 'scan' });
+    assert.ok(done.messages.some((m) => m.kind === 'outside' && m.text.includes(hit.path)));
+    const project = srv.store.project(p.id);
+    const opts = leadOptions(done, project, srv.store.data.settings);
+    assert.ok(leadPrompt(done, project, opts).includes(`${hit.path} (seen)`), 'the lead sees it');
+    assert.ok(moveBackText(done).includes(hit.path));
+    await call('POST', `/todos/${t.number}/action`, { action: 'close' });
+  } finally {
+    listed.available = was.available;
+    runtimes.codex.run = was.run;
+    srv.runner.outsideIgnore = was.ignore;
+    await call('PATCH', '/settings', { reviewer: was.reviewer });
+  }
+});
+
+test('outside: a file written and committed in a watched checkout is still found; what a merge brought in or an older commit holds is not', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'autodos-commit-')));
+  const cwd = path.join(root, 'worktrees', 'todo-1');
+  fs.mkdirSync(cwd, { recursive: true });
+  const main = mkRepo(path.relative(tmp, path.join(root, 'main')), { 'a.txt': 'a\n', 'old.txt': 'old\n' });
+  // A branch that will be merged in during the turn (another todo landing).
+  sh(main, 'checkout', '-q', '-b', 'side');
+  fs.writeFileSync(path.join(main, 'landed.txt'), 'l\n');
+  sh(main, 'add', '.');
+  sh(main, 'commit', '-qm', 'side work');
+  sh(main, 'checkout', '-q', 'main');
+  await new Promise((r) => setTimeout(r, 2100));
+  const since = Date.now();
+  fs.writeFileSync(path.join(main, 'stray.txt'), 's\n');
+  sh(main, 'add', '.');
+  sh(main, 'commit', '-qm', 'written outside and committed');
+  sh(main, 'merge', '-q', '--no-ff', '-m', 'Merge #1', 'side');
+  assert.equal(sh(main, 'status', '--porcelain'), '', 'nothing left for git status to show');
+  const found = await outsideWrites({ cwd, dirs: [main], since });
+  assert.deepEqual(found, [{ path: path.join(main, 'stray.txt'), source: 'scan', committed: true }]);
+  // Kept as the same kind of hint on the next turn, and gone once the file is.
+  const later = Date.now() + 5000;
+  assert.deepEqual(await outsideWrites({ cwd, dirs: [], since: later, carried: found }), found);
+  fs.rmSync(path.join(main, 'stray.txt'));
+  assert.deepEqual(await outsideWrites({ cwd, dirs: [], since: later, carried: found }), []);
 });
