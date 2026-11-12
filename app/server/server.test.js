@@ -1558,3 +1558,149 @@ test('checklist: without a lead an unproven delivery never lands by itself, and 
     srv.store.data.requirements = srv.store.data.requirements.filter((r) => r.id !== 'rq-checklist');
   }
 });
+
+// ---------- schedules: only a sentence that sets one becomes a rule ----------
+import { scheduleCandidate, heuristicIntent, parseIntent, parseClock, intentLine } from './intent.js';
+
+// The message of 11-11, word for word: a long request whose item G mentions "每天自动生成运行复盘". It was filed as a daily rule.
+const FIX_LIST_1111 =
+  '请处理 Autodos 自己的问题（项目：Autodos）。完整复盘在知识文件 CASE-artist.md 的「仍未解决」A–G。按 A 到 G 建任务，每项一个小而集中的改动，A（订阅额度上限：主管不打扰客户、排队等重置并显示恢复时间、按剩余额度调度）最优先，其次 B、C、D、E、F，最后 G（每天自动生成运行复盘，并把能修的问题建成 Autodos 项目的任务）。改动只合进 self/main，不推送，不重启正在运行的服务。';
+
+test('schedule guard: lists, several lines or sentences and long text never reach the model', () => {
+  assert.equal(scheduleCandidate(FIX_LIST_1111), false, 'the 11-11 A–G list');
+  assert.equal(scheduleCandidate('每天 9 点跑一次检查'), true);
+  assert.equal(scheduleCandidate('每天 9 点跑一次检查。'), true, 'a closing full stop is still one sentence');
+  assert.equal(scheduleCandidate('Run the dependency check every day at 9am'), true);
+  assert.equal(scheduleCandidate('A. 额度上限时排队\nG. 每天自动生成运行复盘'), false, 'several lines');
+  assert.equal(scheduleCandidate('- 每天自动生成运行复盘'), false, 'a list item');
+  assert.equal(scheduleCandidate('G. 每天自动生成运行复盘'), false, 'a lettered item');
+  assert.equal(scheduleCandidate('3、每天自动生成运行复盘'), false, 'a numbered item');
+  assert.equal(scheduleCandidate('修一下登录。每天都有人反馈'), false, 'two sentences');
+  assert.equal(scheduleCandidate('Fix the login page. People complain every day'), false, 'two sentences');
+  assert.equal(scheduleCandidate('做一个运行复盘功能，要能统计失败原因，按项目分组，每天自动生成，发到对话里'), false, 'a run of clauses');
+  assert.equal(scheduleCandidate('每天' + '检查'.repeat(30)), false, 'clearly longer than one sentence');
+  assert.equal(scheduleCandidate('加一个设置页'), false, 'no time word: nothing to judge');
+});
+
+test('schedule intent: reading the model answer, and the strict stand-in when there is no model', () => {
+  const yes = { schedule: 'yes', complete: true, cron: '0 9 * * *', timeText: '每天 9 点', action: '跑一次检查' };
+  const i = parseIntent(JSON.stringify(yes), '每天 9 点跑一次检查');
+  assert.deepEqual(i, { when: { cron: '0 9 * * *' }, timeText: '每天 9 点', action: '跑一次检查', sure: true });
+  assert.equal(intentLine(i, true), '我将设成每天 9 点跑一次检查。');
+  assert.equal(parseIntent(JSON.stringify({ ...yes, schedule: 'unsure' }), 'x'), null, 'unsure is a normal requirement');
+  assert.equal(parseIntent(JSON.stringify({ ...yes, schedule: 'no' }), 'x'), null);
+  assert.equal(parseIntent('I think it is a schedule', 'x'), null, 'no JSON');
+  assert.equal(parseIntent('{"schedule": "yes", ', 'x'), null, 'broken JSON');
+  assert.equal(parseIntent(JSON.stringify({ ...yes, action: '' }), '每天 9 点'), null, 'nothing to do: not a rule');
+  assert.equal(parseIntent(JSON.stringify({ ...yes, complete: false }), 'x').sure, false, 'the model guessed something: ask first');
+  const bad = parseIntent(JSON.stringify({ ...yes, cron: 'nine oclock' }), '每天 9 点跑一次检查');
+  assert.deepEqual([bad.when, bad.sure], [{ every: 1440 }, false], 'an unusable time is never built without a yes');
+  assert.equal(parseIntent(JSON.stringify({ ...yes, cron: '', everyMinutes: 60, timeText: '每小时' }), '每小时跑一次检查').when.every, 60);
+
+  assert.deepEqual(parseClock('每天下午 3 点半发日报'), { h: 15, m: 30, match: '下午 3 点半' });
+  assert.deepEqual([parseClock('every day at 9:30pm').h, parseClock('every day at 9:30pm').m], [21, 30]);
+  const h = heuristicIntent('每天 9 点跑一次检查');
+  assert.deepEqual(h, { when: { cron: '0 9 * * *' }, timeText: '每天 9 点', action: '跑一次检查', sure: true });
+  assert.deepEqual(heuristicIntent('Run the dependency check every day at 9am').when, { cron: '0 9 * * *' });
+  assert.equal(heuristicIntent('每周 9 点发周报').sure, false, 'no weekday given: confirm first');
+  assert.deepEqual([heuristicIntent('每周五 18 点发周报').when.cron, heuristicIntent('每周五 18 点发周报').sure], ['0 18 * * 5', true]);
+  assert.equal(heuristicIntent('首页加一个每天活跃用户数的图表'), null, 'a time word inside a description');
+  assert.equal(heuristicIntent('自动生成每天的运行复盘'), null);
+  assert.equal(heuristicIntent('每天'), null, 'nothing to do');
+});
+
+test('schedules: the 11-11 list is a normal request; "每天 9 点跑一次检查" is explained, then made; unsure or failing means no rule', async () => {
+  const d = srv.store.data;
+  const judged = [];
+  let answer;
+  srv.chief.judgeSchedule = async (prompt, text) => {
+    judged.push(text);
+    if (answer instanceof Error) throw answer;
+    return typeof answer === 'string' ? answer : JSON.stringify(answer);
+  };
+  // What the board looked like each time the lead spoke: proves the sentence comes before the rule.
+  const seen = [];
+  const listen = (m) => seen.push({ text: m.text, topicId: m.topicId, rules: d.rules.length });
+  srv.chief.listeners.push(listen);
+  const topic = async () => (await call('POST', '/topics', {})).body;
+  const chiefSaid = (tp) => d.chief.filter((m) => m.topicId === tp.id && m.role === 'chief');
+  const say = async (tp, text) => {
+    const n = chiefSaid(tp).length;
+    await call('POST', '/chief', { text, topicId: tp.id });
+    await waitFor(() => chiefSaid(tp).length > n && !srv.chief.busy);
+  };
+  const filedIn = (tp) => d.todos.filter((t) => t.topicId === tp.id);
+  try {
+    // A1: the long A–G list. The guard stops it: the model is not even asked, no rule, todos through the normal split.
+    let tp = await topic();
+    let rules = d.rules.length;
+    answer = { schedule: 'yes', complete: true, cron: '0 9 * * *', timeText: '每天', action: '自动生成运行复盘' }; // even a model that would say yes
+    await say(tp, FIX_LIST_1111);
+    assert.equal(judged.length, 0, 'the model is not asked about a long request');
+    assert.equal(d.rules.length, rules, 'no rule');
+    assert.ok(filedIn(tp).length >= 1, 'filed as normal work');
+    assert.ok(filedIn(tp).every((t) => !t.scheduleId && !t.ruleId && !t.labels.includes('scheduled')), 'none of it is scheduled work');
+    assert.ok(!chiefSaid(tp).some((m) => /我将设成|已建好规则|运行一次/.test(m.text)), 'nothing is said about a schedule');
+    assert.match(chiefSaid(tp).pop().text, /收到/);
+    console.log(`[A1] 11-11 清单 → 规则新增 ${d.rules.length - rules} 条，模型调用 ${judged.length} 次，普通任务 ${filedIn(tp).length} 个；主管回复：${chiefSaid(tp).pop().text.split('\n')[0]}`);
+
+    // A2: one clear sentence. One line saying what it will be, then the rule, with no wait for a reply.
+    tp = await topic();
+    rules = d.rules.length;
+    answer = { schedule: 'yes', complete: true, cron: '0 9 * * *', timeText: '每天 9 点', action: '跑一次检查' };
+    await say(tp, '每天 9 点跑一次检查');
+    await waitFor(() => chiefSaid(tp).length >= 2);
+    assert.deepEqual(judged, ['每天 9 点跑一次检查']);
+    const [first, second] = chiefSaid(tp);
+    assert.equal(first.text, '我将设成每天 9 点跑一次检查。');
+    assert.match(second.text, /^已建好规则：每天 9 点“跑一次检查”/);
+    const mine = seen.filter((x) => x.topicId === tp.id);
+    assert.deepEqual(mine.map((x) => x.rules - rules), [0, 1], 'the sentence is said while the rule does not exist yet');
+    const rule = d.rules[d.rules.length - 1];
+    assert.deepEqual([rule.when, rule.title, rule.enabled, rule.id], [{ cron: '0 9 * * *' }, '跑一次检查', true, second.ruleId]);
+    assert.equal(new Date(rule.nextAt).getHours(), 9, 'it waits for 9 o\'clock');
+    assert.equal(filedIn(tp).length, 0, 'a clock time does not run at once');
+    console.log(`[A2] ① ${first.text} (此时规则新增 ${mine[0].rules - rules}) ② ${second.text} (此时规则新增 ${mine[1].rules - rules}) rule.when=${JSON.stringify(rule.when)}`);
+
+    // The model is unsure, answers nonsense, or fails: each time a normal request, never a rule.
+    for (const [label, a] of [['unsure', { schedule: 'unsure', complete: false, cron: '0 9 * * *', action: '跑一次检查' }], ['unreadable', '也许是定时吧'], ['failing', new Error('runtime down')]]) {
+      tp = await topic();
+      rules = d.rules.length;
+      const asked = judged.length;
+      answer = a;
+      await say(tp, '每天 9 点跑一次检查');
+      assert.equal(judged.length, asked + 1, `${label}: the model was asked`);
+      assert.equal(d.rules.length, rules, `${label}: no rule`);
+      assert.equal(filedIn(tp).length, 1, `${label}: filed as a normal todo`);
+      assert.ok(!filedIn(tp)[0].scheduleId && !chiefSaid(tp).some((m) => /我将设成/.test(m.text)), label);
+      console.log(`[fallback] 模型${label} → 规则新增 ${d.rules.length - rules} 条，普通任务 #${filedIn(tp)[0].number}`);
+    }
+
+    // Looks like a schedule but something was guessed: the sentence, then nothing until the customer says yes.
+    tp = await topic();
+    rules = d.rules.length;
+    answer = { schedule: 'yes', complete: false, cron: '0 9 * * 1', timeText: '每周一 9 点', action: '发周报' };
+    await say(tp, '每周发一下周报');
+    assert.match(chiefSaid(tp).pop().text, /^我将设成每周一 9 点发周报。.*回复“确认”/);
+    assert.equal(d.rules.length, rules, 'not made before a yes');
+    await say(tp, '确认');
+    assert.equal(d.rules.length, rules + 1, 'made after the yes');
+    assert.deepEqual(d.rules[d.rules.length - 1].when, { cron: '0 9 * * 1' });
+    assert.ok(!d.topics.find((x) => x.id === tp.id).pendingRule);
+
+    // No yes: the next message is handled on its own and the schedule is forgotten.
+    tp = await topic();
+    rules = d.rules.length;
+    await say(tp, '每周发一下周报');
+    answer = { schedule: 'no' };
+    await say(tp, 'Add a settings page');
+    assert.equal(d.rules.length, rules);
+    assert.ok(!d.topics.find((x) => x.id === tp.id).pendingRule, 'no longer waiting');
+    assert.equal(filedIn(tp).length, 1);
+    await say(tp, '确认');
+    assert.equal(d.rules.length, rules, 'a later yes is not about the schedule any more');
+  } finally {
+    srv.chief.judgeSchedule = null;
+    srv.chief.listeners.splice(srv.chief.listeners.indexOf(listen), 1);
+  }
+});

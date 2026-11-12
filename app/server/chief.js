@@ -7,7 +7,10 @@ import { knowledgeBlock } from './lead.js';
 import { refOf } from './git.js';
 import { nextRun } from './rules.js';
 import { retroStats, retroText } from './retro.js';
+import { parseEvery, scheduleCandidate, heuristicIntent, schedulePrompt, parseIntent, intentLine } from './intent.js';
 import { isConfirm, isDrop, normalizeRequirement, upsertRequirement, pendingRequirement, requirementText, todoDescription, syncRequirement } from './requirements.js';
+
+export { parseEvery };
 
 const zh = (s) => /[一-鿿]/.test(s);
 
@@ -161,6 +164,7 @@ export class Chief {
     this.busy = false;
     this.listeners = []; // called with every message the lead says (Feishu forwards them)
     this.analyze = null; // optional stand-in for the analyst's runtime call: (prompt, project) => text
+    this.judgeSchedule = null; // optional stand-in for the "is this sentence a schedule?" model call: (prompt, text) => text
     runner.on('phase', (t, from) => {
       this.#onPhase(t, from);
       this.#onRequirement(t);
@@ -209,6 +213,19 @@ export class Chief {
     const say = (msg, extra = {}) => this.say(msg, { ...extra, topicId });
     const where = chosen && project && d.projects.length > 1 ? (cn ? `（项目：${project.name}）` : ` (project: ${project.name})`) : '';
 
+    // A schedule the lead described and is waiting on: a yes makes the rule, anything else leaves it unmade.
+    const pending = tp.pendingRule;
+    if (pending && isConfirm(text)) {
+      if (!canApprove) return say(cn ? '定时规则要由负责人确认。' : 'A schedule has to be confirmed by the owner.');
+      delete tp.pendingRule;
+      return this.#schedule(pending, this.store.project(pending.projectId)?.id || projectId, topicId, cn);
+    }
+    if (pending && canApprove) {
+      delete tp.pendingRule;
+      this.store.changed();
+      if (isDrop(text)) return say(cn ? '好，不设这个定时了。' : 'OK, no schedule is set.');
+    }
+
     // A requirement card waits for the customer in this conversation: a yes starts the work, a no drops it,
     // anything else is a change they want (it goes back to the analyst below). Only the customer decides.
     const card = pendingRequirement(this.store, topicId);
@@ -219,26 +236,19 @@ export class Chief {
     }
 
     if (/^(weekly )?retro(spective)?\b|^(周回顾|每周回顾|回顾|复盘)/i.test(text.trim())) return say(await this.#retro(cn));
-    // "Run X every day" becomes a schedule (and a first run now).
-    const every = canApprove && parseEvery(text);
-    if (every) {
-      const title = every.rest || text;
-      const agent = pickAgent(d.agents, title);
-      const name = title.charAt(0).toUpperCase() + title.slice(1);
-      const s = { id: id('ru'), name, title: name, prompt: '', enabled: true, when: { every: every.minutes }, mode: 'run', tell: 'gates', agentId: agent?.id, projectId: projectId || d.projects[0]?.id || null, lastAt: now(), runs: 1 };
-      s.nextAt = nextRun(s);
-      d.rules.push(s);
-      const t = this.#create({ title: s.title }, s.projectId, topicId);
-      t.scheduleId = s.id;
-      t.ruleId = s.id;
-      t.labels = ['scheduled'];
-      if (t.phase === 'todo') this.runner.start(t);
-      return say(
-        cn
-          ? `好的，已设为每 ${every.label} 运行一次“${s.title}”，第一轮 #${t.number} 现在开始。可以在“规则”里修改。`
-          : `Done: “${s.title}” will run every ${every.label}. The first run, #${t.number}, starts now. Change it under Rules.`,
-        { todoIds: [t.id] },
-      );
+    // Only a short single sentence can set a schedule; a long request or a list that mentions "every day" is a
+    // normal requirement (intent.js). Before a rule is made the customer is told in one sentence what it will be.
+    const intent = canApprove && scheduleCandidate(text) ? await this.#scheduleIntent(text, project) : null;
+    if (intent) {
+      const line = intentLine(intent, cn);
+      if (!intent.sure) {
+        // Something had to be guessed: say what it would be and make it only after a yes.
+        tp.pendingRule = { ...intent, projectId, at: now() };
+        this.store.changed();
+        return say(line + (cn ? '有一处是我按常理补的，回复“确认”我就建；不确认就不建。' : ' Part of that is my guess: reply “confirm” and I will create it; otherwise nothing is created.'));
+      }
+      say(line);
+      return this.#schedule(intent, projectId, topicId, cn);
     }
 
     // A few direct commands, so you can drive the board from the conversation.
@@ -299,6 +309,54 @@ export class Chief {
       this.busy = false;
       this.store.changed();
     }
+  }
+
+  /** Ask the model whether this one sentence sets a schedule. Null means no: unsure, unreadable or failing all count as no. */
+  async #scheduleIntent(text, project) {
+    const d = this.store.data;
+    const runtimeId = resolveRuntime(d.settings.chiefRuntime);
+    // No AI runtime for the lead: a strict reading of the sentence stands in for the model.
+    if (!this.judgeSchedule && runtimeId === 'demo') return heuristicIntent(text);
+    this.busy = true;
+    this.store.changed();
+    try {
+      const prompt = schedulePrompt(text);
+      const out = this.judgeSchedule ? await this.judgeSchedule(prompt, text) : (await runtimes[runtimeId].run({ prompt, kind: 'chief', cwd: project?.path || this.store.dir, settings: d.settings })).text;
+      return parseIntent(out, text);
+    } catch {
+      return null;
+    } finally {
+      this.busy = false;
+      this.store.changed();
+    }
+  }
+
+  /** Make the rule the customer was just told about. An interval starts its first run now; a clock time waits for that time. */
+  #schedule(intent, projectId, topicId, cn) {
+    const d = this.store.data;
+    const say = (msg, extra = {}) => this.say(msg, { ...extra, topicId });
+    const agent = pickAgent(d.agents, intent.action);
+    const name = (intent.action.charAt(0).toUpperCase() + intent.action.slice(1)).slice(0, 120);
+    const s = { id: id('ru'), name, title: name, prompt: '', enabled: true, when: intent.when, mode: 'run', tell: 'gates', agentId: agent?.id, projectId: projectId || d.projects[0]?.id || null, lastAt: null, runs: 0 };
+    try {
+      s.nextAt = nextRun(s);
+    } catch (e) {
+      return say((cn ? '这个时间我设不了：' : 'I could not set that time: ') + e.message, { error: true });
+    }
+    d.rules.push(s);
+    if (s.when.cron) {
+      this.store.changed();
+      const at = new Date(s.nextAt).toLocaleString(cn ? 'zh-CN' : 'en-US', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+      return say(cn ? `已建好规则：${intent.timeText}“${s.title}”，下一次在 ${at}。可以在“规则”里修改。` : `Done: “${s.title}” will run ${intent.timeText}; the next run is ${at}. Change it under Rules.`, { ruleId: s.id });
+    }
+    s.lastAt = now();
+    s.runs = 1;
+    const t = this.#create({ title: s.title }, s.projectId, topicId);
+    t.scheduleId = s.id;
+    t.ruleId = s.id;
+    t.labels = ['scheduled'];
+    if (t.phase === 'todo') this.runner.start(t);
+    return say(cn ? `已建好规则：${intent.timeText}运行一次“${s.title}”，第一轮 #${t.number} 现在开始。可以在“规则”里修改。` : `Done: “${s.title}” will run ${intent.timeText}. The first run, #${t.number}, starts now. Change it under Rules.`, { todoIds: [t.id], ruleId: s.id });
   }
 
   /**
@@ -489,50 +547,6 @@ Answer with JSON only, no prose and no code fence:
       if (!open) this.say(zh(t.title) ? '全部任务都完成了。' : 'Everything is done.', { topicId });
     }
   }
-}
-
-const UNITS = [
-  [/(?:分钟|minutes?|mins?)/i, 1, '分钟', 'minutes'],
-  [/(?:小时|hours?|hrs?)/i, 60, '小时', 'hours'],
-  [/(?:天|days?)/i, 1440, '天', 'days'],
-];
-
-/** Recognise "every day / 每天 / every 2 hours / 每隔 30 分钟 / hourly / weekly". Returns { minutes, label, rest } or null. */
-export function parseEvery(text) {
-  const cn = zh(text);
-  const fixed = [
-    [/(?:every\s*day|daily|each\s*day|每天|每日)/i, 1440, '天', 'day'],
-    [/(?:every\s*hour|hourly|每小时|每个小时)/i, 60, '小时', 'hour'],
-    [/(?:every\s*week|weekly|每周|每星期)/i, 10080, '周', 'week'],
-  ];
-  const n = text.match(/(?:every|每隔|每)\s*(\d+)\s*(分钟|小时|天|minutes?|mins?|hours?|hrs?|days?)/i);
-  let minutes = 0;
-  let label = '';
-  let match = '';
-  if (n) {
-    const u = UNITS.find(([re]) => re.test(n[2]));
-    minutes = Number(n[1]) * u[1];
-    label = cn ? `${n[1]} ${u[2]}` : `${n[1]} ${u[3]}`;
-    match = n[0];
-  } else {
-    for (const [re, m, zhL, enL] of fixed) {
-      const f = text.match(re);
-      if (f) {
-        minutes = m;
-        label = cn ? zhL : enL;
-        match = f[0];
-        break;
-      }
-    }
-  }
-  if (!minutes) return null;
-  const rest = text
-    .replace(match, ' ')
-    .replace(/^\s*(?:please|请|帮我|麻烦)?\s*/i, '')
-    .replace(/\s*(?:一次|运行一次|跑一次|run|once)?[\s,，。.!！]*$/i, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return { minutes, label, rest };
 }
 
 export function newTodo(store, fields) {
