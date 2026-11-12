@@ -245,12 +245,32 @@ test('asking for a retro posts it in the Autodos conversation and files each fix
   // a todo that lost the field is still recognised by the fingerprint written in it
   delete t.retroKey;
   assert.equal((await call('POST', '/retro/daily', {})).body.filed.created.length, 0);
-  // once that todo is finished and the problem is still there, it is a new problem to look at
+  // once that todo is finished, the same old records are no reason for another one
+  t.retroKey = first.body.filed.created[0].fingerprint;
   t.phase = 'done';
+  t.updatedAt = iso(Date.now() - 3000);
   const third = await call('POST', '/retro/daily', {});
-  assert.equal(third.body.filed.created.length, 1);
-  assert.notEqual(third.body.filed.created[0].number, t.number);
-  srv.store.todo(third.body.filed.created[0].number).phase = 'closed';
+  assert.equal(third.body.filed.created.length, 0);
+  assert.deepEqual(third.body.filed.handled, [{ number: t.number, fingerprint: t.retroKey }]);
+  assert.match(third.body.text, new RegExp(`已在 #${t.number} 处理，不重复建`));
+  assert.equal(srv.store.data.todos.length, todosBefore + 1);
+  // it happens once more after the todo ended: once is not yet "back"
+  const again = () => srv.store.todo(1).messages.push({ id: `m${Math.random()}`, role: 'system', error: true, text: '[claude-code:unrecognized_model] {"model":"claude-x-3-3","query_source":"sdk"}', at: iso(Date.now() - 1000) });
+  again();
+  assert.equal((await call('POST', '/retro/daily', {})).body.filed.created.length, 0);
+  assert.equal(srv.store.data.todos.length, todosBefore + 1);
+  // twice after it ended: it is back, and the new todo says where it was handled before
+  again();
+  const fourth = await call('POST', '/retro/daily', {});
+  assert.deepEqual(fourth.body.filed.created.map((x) => x.after), [t.number]);
+  const back = srv.store.todo(fourth.body.filed.created[0].number);
+  assert.notEqual(back.number, t.number);
+  assert.equal(back.phase, 'todo');
+  assert.equal(back.retroKey, t.retroKey);
+  assert.ok(back.description.includes(`曾在 #${t.number} 处理过`));
+  assert.match(fourth.body.text, new RegExp(`新建任务 #${back.number}：.*曾在 #${t.number} 处理过`));
+  back.phase = 'closed';
+  back.updatedAt = iso(Date.now());
 
   // the figures alone, without posting anything
   const posts = srv.store.data.chief.length;
@@ -271,9 +291,9 @@ test('“每日复盘” in the conversation answers there with the retro, and i
   assert.match(last.text, /^运行复盘 · /);
   assert.match(last.text, /四、估算花费/);
   assert.equal(srv.store.data.rules.length, rules);
-  // the fixable problem's todo was closed above, so this retro files it anew; nothing else is created
-  assert.equal(srv.store.data.todos.length, todos + 1);
-  srv.store.data.todos.at(-1).phase = 'closed';
+  // the fixable problem's todo was closed above and nothing happened since: this retro creates nothing
+  assert.equal(srv.store.data.todos.length, todos);
+  assert.match(last.text, /已在 #\d+ 处理，不重复建/);
 });
 
 test('it writes itself once a day from the set hour on, and stays quiet on a day without activity', () => {
@@ -327,6 +347,7 @@ test('without an Autodos project the retro is still written, and says no todos w
   const end = Date.now();
   const seed = day(end);
   seed.projects[0].name = '我的产品';
+  seed.todos[1].projectId = 'p_other'; // the recurring error is seen in two projects: what they share is Autodos
   fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ ...seed, settings: { defaultRuntime: 'demo', chiefRuntime: 'demo' }, rules: [], sources: [], events: [], channels: [] }));
   return startServer({ port: 0, dataDir: dir }).then((lone) => {
     try {
@@ -373,6 +394,144 @@ test('a retro files a few todos at a time', () => {
     } finally {
       many.server.close();
       many.server.closeAllConnections?.();
+    }
+  });
+});
+
+test('problems over the cap are kept in the board’s data and filed by the next retro, even when they did not happen again', () => {
+  const end = Date.parse('2026-11-12T16:00:00.000Z');
+  const d = day(end);
+  const more = ['spawn git ENOENT', 'Could not create a worktree for this todo: locked', 'socket hang up', 'fatal: bad object HEAD'];
+  for (const text of more) for (const n of [0, 1]) d.todos[n].messages.push({ role: 'system', error: true, text, at: iso(end - H) });
+  const dir = path.join(tmp, 'backlog');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ ...d, settings: { defaultRuntime: 'demo', chiefRuntime: 'demo' }, rules: [], sources: [], events: [], channels: [] }));
+  return startServer({ port: 0, dataDir: dir }).then((app) => {
+    try {
+      const data = app.store.data;
+      const first = app.daily.run({ end });
+      assert.equal(first.filed.created.length, 3);
+      assert.equal(first.filed.deferred, 2);
+      // the two that were not filed are in the data, with what is needed to file them later
+      const kept = data.dailyRetro.pending;
+      assert.equal(kept.length, 2);
+      assert.match(first.text, /还有 2 个问题下次复盘再建/);
+      for (const p of kept) {
+        assert.match(p.fingerprint, /^rf_[0-9a-f]{10}$/);
+        assert.equal(p.category, 'runtime');
+        assert.ok(p.sample);
+        assert.equal(p.count, 2);
+        assert.deepEqual(p.todos, [1, 2]);
+        assert.ok(Date.parse(p.firstSeen));
+      }
+      assert.ok(data.dailyRetro.day); // the day's mark and the backlog live side by side
+      const keys = new Set(kept.map((p) => p.fingerprint));
+      // it survives a restart of the app
+      app.store.flush();
+      assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'db.json'), 'utf8')).dailyRetro.pending.length, 2);
+
+      // two days later nothing at all happened: the scheduled retro still writes, and files the two that were left
+      const later = end + 48 * H;
+      const quietStats = dailyStats(data, { end: later, selfId: 'p_self' });
+      assert.equal(quietStats.active, false);
+      assert.equal(quietStats.issues.length, 0);
+      const second = app.daily.run({ end: later });
+      assert.equal(second.posted, true);
+      assert.deepEqual(new Set(second.filed.created.map((x) => x.fingerprint)), keys);
+      assert.equal(second.filed.deferred, 0);
+      assert.deepEqual(data.dailyRetro.pending, []);
+      assert.match(second.text, /能自己修的问题：2 个/);
+      assert.equal((second.text.match(/上次复盘留下的/g) || []).length, 2);
+      assert.doesNotMatch(second.text, /下次复盘再建/);
+      const mine = data.todos.filter((t) => t.retroKey);
+      assert.equal(mine.length, 5);
+      assert.equal(new Set(mine.map((t) => t.retroKey)).size, 5);
+      assert.ok(mine.every((t) => t.phase === 'todo' && t.projectId === 'p_self'));
+      assert.ok(mine.filter((t) => keys.has(t.retroKey)).every((t) => /的复盘首次发现/.test(t.description)));
+      // with the backlog empty, a quiet day is quiet again
+      assert.equal(app.daily.run({ end: later + 24 * H }).posted, false);
+      assert.equal(data.todos.filter((t) => t.retroKey).length, 5);
+    } finally {
+      app.server.close();
+      app.server.closeAllConnections?.();
+    }
+  });
+});
+
+test('a backlog entry that meanwhile has a todo is dropped from the backlog, not filed twice', () => {
+  const end = Date.parse('2026-11-12T16:00:00.000Z');
+  const d = day(end);
+  const more = ['spawn git ENOENT', 'Could not create a worktree for this todo: locked', 'socket hang up'];
+  for (const text of more) for (const n of [0, 1]) d.todos[n].messages.push({ role: 'system', error: true, text, at: iso(end - H) });
+  const dir = path.join(tmp, 'backlog2');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ ...d, settings: { defaultRuntime: 'demo', chiefRuntime: 'demo' }, rules: [], sources: [], events: [], channels: [] }));
+  return startServer({ port: 0, dataDir: dir }).then((app) => {
+    try {
+      const data = app.store.data;
+      assert.equal(app.daily.run({ end }).filed.deferred, 1);
+      const [p] = data.dailyRetro.pending;
+      // someone files it by hand in the meantime, fingerprint in the text
+      const byHand = newTodo(app.store, { title: '手工建的', description: `问题指纹：${p.fingerprint}`, projectId: 'p_self' });
+      const n = data.todos.length;
+      const next = app.daily.run({ end: end + 48 * H });
+      assert.deepEqual(next.filed.existing, [{ number: byHand.number, fingerprint: p.fingerprint }]);
+      assert.equal(next.filed.created.length, 0);
+      assert.deepEqual(data.dailyRetro.pending, []);
+      assert.equal(data.todos.length, n);
+    } finally {
+      app.server.close();
+      app.server.closeAllConnections?.();
+    }
+  });
+});
+
+test('a runtime error is ours only on Autodos’ own todos or across projects, not when one other project repeats it', () => {
+  const end = Date.parse('2026-11-12T16:00:00.000Z');
+  const err = (h) => ({ role: 'system', error: true, text: 'socket hang up', at: iso(end - h * H) });
+  const board = (todos) => ({ projects: [{ id: 'p_self', name: 'Autodos' }, { id: 'p_other', name: '别的项目' }, { id: 'p_third', name: '第三个项目' }], todos: todos.map(([number, projectId, messages]) => ({ id: `t${number}`, number, projectId, phase: 'failed', messages, createdAt: iso(end - 30 * H), updatedAt: iso(end - H) })), runs: [] });
+  const issue = (b) => dailyStats(b, { end, selfId: 'p_self' }).issues.find((i) => /socket hang up/.test(i.sample));
+  // twice in one other project, on one todo or on two: noted, not fixable
+  for (const b of [board([[1, 'p_other', [err(3), err(2)]]]), board([[1, 'p_other', [err(3)]], [2, 'p_other', [err(2)]]])]) {
+    const i = issue(b);
+    assert.equal(i.count, 2);
+    assert.equal(i.fixable, false);
+    assert.equal(i.reason, 'unclear');
+    const s = dailyStats(b, { end, selfId: 'p_self' });
+    const text = dailyText(s, { created: [], existing: [], deferred: 0, project: 'Autodos' }, true);
+    assert.match(text, /能自己修的问题：这次没有发现/);
+    assert.match(text, /- socket hang up（2 次）：看不出原因在 Autodos 的代码里，先记着。/);
+  }
+  // once each in two projects: what they have in common is Autodos
+  assert.equal(issue(board([[1, 'p_other', [err(3)]], [2, 'p_third', [err(2)]]])).fixable, true);
+  // twice on Autodos' own todos
+  assert.equal(issue(board([[1, 'p_self', [err(3), err(2)]]])).fixable, true);
+  // once on Autodos and once elsewhere
+  assert.equal(issue(board([[1, 'p_self', [err(3)]], [2, 'p_other', [err(2)]]])).fixable, true);
+  // a project's own setup command stays that project's business, however often
+  const setup = board([[1, 'p_other', [{ ...err(3), text: "The project's setup command failed in the new worktree (exit 1):" }]], [2, 'p_third', [{ ...err(2), text: "The project's setup command failed in the new worktree (exit 1):" }]]]);
+  assert.equal(dailyStats(setup, { end, selfId: 'p_self' }).issues[0].reason, 'project');
+});
+
+test('with the app running: another project’s repeated runtime error files nothing', () => {
+  const end = Date.parse('2026-11-12T16:00:00.000Z');
+  const d = day(end);
+  d.todos = d.todos.filter((t) => t.number === 3);
+  for (const h of [3, 2]) d.todos[0].messages.push({ role: 'system', error: true, text: 'socket hang up', at: iso(end - h * H) });
+  const dir = path.join(tmp, 'elsewhere');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ ...d, settings: { defaultRuntime: 'demo', chiefRuntime: 'demo' }, rules: [], sources: [], events: [], channels: [] }));
+  return startServer({ port: 0, dataDir: dir }).then((app) => {
+    try {
+      const n = app.store.data.todos.length;
+      const r = app.daily.run({ manual: true, end });
+      assert.equal(r.filed.created.length, 0);
+      assert.equal(app.store.data.todos.length, n);
+      assert.deepEqual(app.daily.pending(), []);
+      assert.match(r.text, /socket hang up（2 次）：看不出原因/);
+    } finally {
+      app.server.close();
+      app.server.closeAllConnections?.();
     }
   });
 });

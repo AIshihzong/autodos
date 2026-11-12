@@ -80,7 +80,13 @@ Usage → Weekly retro shows the last 7 days: done and created todos, rework rat
 
 Once a day (8:00 local time; `settings.dailyRetroHour`, off with `settings.dailyRetro: false`) Autodos looks at its own last 24 hours and posts a plain write-up in the Autodos project's conversation: why runs failed (usage limit, budget stop, failing checks, sent back from review, runtime or environment error, other), how often work went back, how long the usage quota kept work waiting, and the estimated cost. A day without any activity is skipped. Everything is counted by code from the todos, the runs and the leads' logs, and the text is a template: the retro itself calls no model.
 
-A problem that keeps happening and whose cause is in Autodos' own code or settings becomes a todo in the Autodos project (label `retro`). It carries a fingerprint of the problem (its kind plus the error without numbers, ids, times, folders and quoted names), so the same problem is never filed twice while a todo for it is unfinished. These todos are filed, not started: the lead schedules them as the quota allows. A used-up quota, missing credentials and anything that is the person's to decide are only noted.
+A problem that keeps happening and whose cause is in Autodos' own code or settings becomes a todo in the Autodos project (label `retro`). A runtime or environment error counts as ours only when it happened on the Autodos project's own todos or in at least two different projects (what they share is Autodos); one other project failing the same way repeatedly is only noted, and so are a used-up quota, a budget stop, missing credentials, another project's own checks or setup command, and anything that is the person's to decide. These todos are filed, not started: the lead schedules them as the quota allows.
+
+Each problem has a fingerprint (its kind plus the error without numbers, ids, times, folders and quoted names), written in the todo:
+
+- While a todo with that fingerprint is unfinished, the problem is not filed again; the retro points at the todo.
+- Once such a todo is done or closed, the records that led to it are no reason for another one. Only when the problem happens at least twice after that todo ended is it filed anew, and the new todo names the earlier one.
+- A retro files at most 3 new todos. The rest are kept by fingerprint in the board's data (`dailyRetro.pending`: kind, sample, count, todos involved, first seen) and are filed first by the next retro, scheduled or asked for, even if they did not happen again; a backlog also makes the scheduled retro write on an otherwise quiet day. An entry leaves the backlog when its todo is filed or one with its fingerprint is found.
 
 Say "daily retro" / "每日复盘" in a conversation, or `POST /api/retro/daily`, to get one now; `GET /api/retro/daily` returns the figures without posting.
 
