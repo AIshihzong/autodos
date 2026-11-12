@@ -89,6 +89,7 @@ export function createApp({ dataDir } = {}) {
       channels: (d.channels || []).map(({ secret, url, ...c }) => ({ ...c, url: (() => { try { return new URL(url).host; } catch { return ''; } })(), hasSecret: !!secret })),
       runs: d.runs.slice(-1000),
       runtimes: detectRuntimes(),
+      quota: runner.quota.view(),
       dataDir: store.dir,
     };
   };
@@ -698,10 +699,11 @@ export function createApp({ dataDir } = {}) {
     delivery.close();
     autopilot.close();
     workers.close();
+    runner.quota.close();
     rules.close();
     store.flush();
   });
-  return { server, store, runner, chief, lead, feishu, delivery, previews, workers, rules, autopilot };
+  return { server, store, runner, quota: runner.quota, chief, lead, feishu, delivery, previews, workers, rules, autopilot };
 }
 
 export function startServer({ port = Number(process.env.PORT) || 4747, host = '127.0.0.1', dataDir } = {}) {

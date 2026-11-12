@@ -50,7 +50,10 @@ export interface Settings { concurrency: number; defaultRuntime: string; chiefRu
 export interface State {
   settings: Settings; projects: Project[]; agents: Agent[]; todos: Todo[]; chief: ChiefMessage[]; requirements?: Requirement[]; chiefBusy: boolean; topics: Topic[]; mcpPath: string;
   workers: Worker[]; pairings: { code: string; words: string[]; host: string; name: string }[]; previews: { todoId: string; url: string; ready: boolean }[]; rules: Rule[]; sources: Source[]; events: EventRec[]; channels: Channel[]; runs: Run[]; runtimes: Runtime[]; dataDir: string; feishu: Feishu;
+  /** The subscription's usage quota, per runtime, when it is used up ('paused') or nearly so ('low'). */
+  quota?: QuotaNote[];
 }
+export interface QuotaNote { runtime: string; state: 'paused' | 'low'; until: string; exact?: boolean; remaining?: number | null }
 
 // The desktop app passes its server address in the URL hash; the web build talks to its own origin.
 const BASE = new URLSearchParams(location.hash.slice(1)).get('api') || '';
@@ -249,6 +252,26 @@ export const COLUMNS: { key: string; phases: Phase[]; drop: Phase; dot: string }
   { key: 'needs', phases: ['confirm', 'asking', 'review', 'failed'], drop: 'review', dot: 'var(--warn)' },
   { key: 'done', phases: ['done', 'closed'], drop: 'done', dot: 'var(--ok)' },
 ];
+
+/** A moment as a clock time in the browser's own time zone; with the date when it is not today. */
+export function clock(iso: string, lang: string) {
+  const d = new Date(iso);
+  const loc = lang === 'zh' ? 'zh-CN' : 'en';
+  const time = d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit', hour12: false });
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString(loc, { month: 'short', day: 'numeric' })} ${time}`;
+}
+
+/** One plain sentence about the usage quota for the board, or '' when there is nothing to say. */
+export function quotaLine(notes: QuotaNote[] | undefined, t: { quotaResets: string; quotaRetry: string; quotaLow: string; quotaLowUntil: string }, lang: string, names: (id: string) => string = (id) => id) {
+  const list = (notes || []).filter((q) => q.state === 'low' || Date.parse(q.until) > Date.now());
+  // What stops work comes before what only slows it.
+  const q = list.find((x) => x.state === 'paused') || list[0];
+  if (!q) return '';
+  const text = q.state === 'paused' ? (q.exact ? t.quotaResets : t.quotaRetry) : q.until ? t.quotaLowUntil : t.quotaLow;
+  const line = text.replace('{time}', q.until ? clock(q.until, lang) : '');
+  // With more than one runtime in trouble, say which one the sentence is about.
+  return list.length > 1 ? `${names(q.runtime)}: ${line}` : line;
+}
 
 export function ago(iso: string, lang: string) {
   const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);

@@ -1,9 +1,13 @@
 // Runtime adapters: each one runs a single agent "turn" and streams text back.
 // run({ prompt, cwd, kind, sessionId, model, signal, onText, settings }) -> { text, sessionId, usage }
 import { spawn, execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+/** What a runtime reports about the subscription's quota while it runs: emits 'info' (runtimeId, { status, utilization, resetsAt }). */
+export const limitEvents = new EventEmitter();
 
 // GUI apps on macOS start with a minimal PATH; add the usual install locations.
 const home = os.homedir();
@@ -143,6 +147,8 @@ const claude = {
           }
         } else if (ev.type === 'result') {
           result = ev;
+        } else if (ev.type === 'rate_limit_event' && ev.rate_limit_info) {
+          limitEvents.emit('info', 'claude', ev.rate_limit_info);
         }
       },
     }).catch((e) => {

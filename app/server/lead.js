@@ -163,6 +163,10 @@ export class Lead {
     this.deciding = new Map(); // todoId -> token
     runner.lead = this;
     runner.on('phase', (t) => t.leadPending && this.#decide(t).catch(() => {}));
+    // The quota is back: every gate that waited for it gets its look now.
+    runner.quota.on('resume', () => {
+      for (const t of store.data.todos) if (t.leadPending?.quota) this.#decide(t).catch(() => {});
+    });
     // Gates the lead was standing at when the app quit.
     setImmediate(() => {
       for (const t of store.data.todos) if (t.leadPending) this.#decide(t).catch(() => {});
@@ -232,10 +236,25 @@ export class Lead {
     const still = () => this.deciding.get(t.id) === token && t.leadPending?.at === visit && t.phase === gate && !this.runner.busy(t);
     let out = null;
     let options = { allowed: ['escalate'], blocks: [] };
+    const quota = this.runner.quota;
+    const runtimeId = resolveRuntime(d.settings.chiefRuntime);
+    // Our own quota is used up: the gate waits for it to come back, and the customer is not told. Nothing here is theirs to decide.
+    const waitForQuota = (until) => {
+      if (this.deciding.get(t.id) === token) this.deciding.delete(t.id);
+      // It came to another gate in the meantime: that visit gets its own look.
+      if (t.leadPending?.at !== visit || t.phase !== gate) return void (t.leadPending && !this.deciding.has(t.id) && this.#decide(t).catch(() => {}));
+      t.leadPending.quota = new Date(until).toISOString();
+      this.store.changed();
+    };
+    if (quota.pausedUntil(runtimeId)) return waitForQuota(quota.pausedUntil(runtimeId));
+    delete t.leadPending?.quota;
     try {
       options = leadOptions(t, project, d.settings, d.projects.filter((p) => p.id !== project?.id));
       out = await this.think(t, project, options, t.leadRounds || 0);
+      quota.ok(runtimeId);
     } catch (e) {
+      const hit = quota.hit(runtimeId, e.message);
+      if (hit) return waitForQuota(hit.until);
       // The lead's runtime could not answer. That is not the customer's problem yet: look again in a while.
       const tries = (t.leadPending?.tries || 0) + 1;
       const wait = this.retryMs[tries - 1];

@@ -8,7 +8,7 @@ import { ProjectsPage, SchedulesPage, UsagePage } from './pages';
 import { SettingsPage, TeamPage } from './team-settings';
 import { Page, Palette } from './Palette';
 import { TodoDrawer } from './TodoDrawer';
-import { ago } from './api';
+import { ago, quotaLine } from './api';
 
 function usePref<T extends string>(key: string, initial: T): [T, (v: T) => void] {
   const [v, setV] = useState<T>(() => {
@@ -262,6 +262,8 @@ export function App() {
     </button>
   );
 
+  const quotaNote = quotaLine(state.quota, t, lang, (id) => state.runtimes.find((r) => r.id === id)?.name || id);
+
   return (
     <LangContext.Provider value={lang}>
       <div className="app">
@@ -313,6 +315,12 @@ export function App() {
                     <Icon name="compose" size={17} />
                   </button>
                 </header>
+                {quotaNote && (
+                  <div className="quota-note" role="status">
+                    <Icon name="clock" size={14} />
+                    {quotaNote}
+                  </div>
+                )}
                 <Board state={state} filter={filter} projectId={project || null} onOpen={openTodo} only={viewFilter} onCreate={() => setCreating(true)} />
               </section>
             </div>

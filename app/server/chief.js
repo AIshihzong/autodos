@@ -406,7 +406,8 @@ export class Chief {
           return { reply: String(json.reply || ''), todos, requirement: gate && todos.length ? req : null };
         }
       } catch (e) {
-        this.say(`(${runtimeId} could not answer as the analyst, falling back to a simple split: ${e.message.slice(0, 160)})`);
+        // Our own quota running out is not the customer's to hear about: the simple split goes on quietly.
+        if (!this.runner.quota?.hit(runtimeId, e.message)) this.say(`(${runtimeId} could not answer as the analyst, falling back to a simple split: ${e.message.slice(0, 160)})`);
       }
       return isChat(text) ? { todos: [] } : { todos: splitRequest(text) };
     }
@@ -428,7 +429,7 @@ Answer with JSON only, no prose and no code fence:
       const json = extractJson(res.text);
       if (json?.todos?.length) return json;
     } catch (e) {
-      this.say(`(${runtimeId} could not plan this, falling back to a simple split: ${e.message.slice(0, 160)})`);
+      if (!this.runner.quota?.hit(runtimeId, e.message)) this.say(`(${runtimeId} could not plan this, falling back to a simple split: ${e.message.slice(0, 160)})`);
     }
     return isChat(text) ? { todos: [] } : { todos: splitRequest(text) };
   }

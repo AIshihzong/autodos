@@ -1181,7 +1181,7 @@ test('lead: when its runtime cannot answer it looks again later, and only then t
   let calls = 0;
   // Two failures, then it answers: the person never hears of it.
   srv.lead.think = async (...a) => {
-    if (++calls <= 2) throw new Error('usage limit reached');
+    if (++calls <= 2) throw new Error('the CLI crashed');
     return real(...a);
   };
   const a = await runTodo(p.id, 'Flaky lead A', { 'deploy/a.sh': 'echo a\n' });
@@ -1190,14 +1190,14 @@ test('lead: when its runtime cannot answer it looks again later, and only then t
   assert.ok(!srv.store.data.chief.some((m) => /Flaky lead A/.test(m.text) && /needs your decision|ready for your review/.test(m.text)));
   // It never answers: after the retries the person is told why, and nothing was accepted.
   srv.lead.think = async () => {
-    throw new Error('usage limit reached');
+    throw new Error('the CLI crashed');
   };
   const b = await runTodo(p.id, 'Flaky lead B', { 'deploy/b.sh': 'echo b\n' });
   const held = await waitFor(async () => {
     const x = await todoOf(b.number);
     return x.phase === 'review' && x.leadHold && x;
   }, 30000);
-  assert.ok(held.leadAsk.failed && /could not look at this \(tried 3 times\): usage limit reached/.test(held.leadAsk.why));
+  assert.ok(held.leadAsk.failed && /could not look at this \(tried 3 times\): the CLI crashed/.test(held.leadAsk.why));
   assert.ok(!fs.existsSync(path.join(repo, 'deploy/b.sh')));
   // The runtime is back: the same todo goes to the lead again, not to the person.
   srv.lead.think = real;

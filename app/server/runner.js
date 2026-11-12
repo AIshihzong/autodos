@@ -6,6 +6,7 @@ import { id, now } from './store.js';
 import { runtimes, resolveRuntime, detectRuntimes } from './runtimes.js';
 import { prepareEvidence, collectEvidence } from './evidence.js';
 import { runCheck, runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock, changedFiles, autoFixable, protectedHits, REVIEW_LIMIT } from './quality.js';
+import { Quota, closeness, NEW, MAX_NEW_STARTS } from './quota.js';
 import { ensureWorktree, commitAll, landBranch, removeWorktree, diffStat, diffText, diffFiles, diffTruncated, baseOf, baseRef, branchName, isGitRepo, git } from './git.js';
 
 export const PHASES = ['todo', 'queued', 'planning', 'confirm', 'building', 'asking', 'review', 'merging', 'shipping', 'done', 'failed', 'closed'];
@@ -28,7 +29,9 @@ export class Runner extends EventEmitter {
     super();
     this.store = store;
     this.running = new Map(); // todoId -> AbortController
-    this.capacityWaitMs = [5, 15, 30, 60, 60].map((m) => m * 60_000); // waits after the runtime says it is at its limit
+    this.capacityWaitMs = [5, 15, 30, 60, 60].map((m) => m * 60_000); // waits after the runtime says it is at its limit without saying when it resets
+    this.quota = new Quota(store); // the subscription's quota, shared with the lead and the chief
+    this.quota.on('resume', () => this.pump());
     // Anything that was mid-run when the app quit goes back to the queue.
     setImmediate(() => {
       // Merges that were waiting when the app quit pick up where they left off.
@@ -55,6 +58,7 @@ export class Runner extends EventEmitter {
     t.phase = phase;
     t.updatedAt = now();
     if (from === phase) return;
+    if (phase === 'review') t.reachedReview = true; // from here on only fixes and verification are left (quota.js: closeness)
     // A project's lead stands at a gate before the person does (lead.js). Where the person put the todo
     // themselves, or the lead already passed this visit on to them, it is theirs.
     if (byHand) t.leadHold = true;
@@ -184,7 +188,7 @@ export class Runner extends EventEmitter {
     }
     const started = t.phase !== 'todo';
     // Everything that described the work in the old project: the next turn starts clean in the new one.
-    for (const k of ['worktree', 'branch', 'base', 'setupDone', 'sessionId', 'sessionMachine', 'files', 'diff', 'diffStat', 'checks', 'checkLog', 'review', 'evidence', 'question', 'revision', 'stage', 'gateReason', 'leadPending', 'leadAsk', 'leadHold', 'autoAccepting', 'autoAccepted', 'remoteJob', 'mergeLanded', 'mergeQueuedAt', 'sessionCost', 'capacity', 'budgetExtensions']) delete t[k];
+    for (const k of ['worktree', 'branch', 'base', 'setupDone', 'sessionId', 'sessionMachine', 'files', 'diff', 'diffStat', 'checks', 'checkLog', 'review', 'evidence', 'question', 'revision', 'stage', 'gateReason', 'leadPending', 'leadAsk', 'leadHold', 'autoAccepting', 'autoAccepted', 'remoteJob', 'mergeLanded', 'mergeQueuedAt', 'sessionCost', 'capacity', 'budgetExtensions', 'begun', 'reachedReview']) delete t[k];
     t.movedAt = now(); // what was said before this was about another place
     t.plan = '';
     t.planApproved = false;
@@ -371,15 +375,25 @@ export class Runner extends EventEmitter {
 
   // ---------- the queue ----------
 
+  /** The local runtime a todo's next turn runs on; '' when another machine runs it (that machine has its own quota). */
+  #runtimeOf(t) {
+    const agent = this.store.agent(t.agentId) || this.store.data.agents[0];
+    if (agent?.machine) return '';
+    return resolveRuntime(agent?.runtime && agent.runtime !== 'auto' ? agent.runtime : this.store.data.settings.defaultRuntime);
+  }
+
   pump() {
     const d = this.store.data;
     const limit = Math.max(1, Number(d.settings.concurrency) || 1);
-    const queued = d.todos.filter((t) => t.phase === 'queued').sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    // Closest to done first: what only needs verification, then what is under way, then what has not begun.
+    const queued = d.todos.filter((t) => t.phase === 'queued').sort((a, b) => closeness(a) - closeness(b) || a.updatedAt.localeCompare(b.updatedAt));
     const at = Date.now();
     let next = Infinity;
+    let starting = [...this.running.values()].filter((c) => c.fresh).length;
     for (const t of queued) {
       // Waiting for the runtime's usage limit to lift: not before its time.
-      const until = t.capacity?.until ? Date.parse(t.capacity.until) : 0;
+      const runtimeId = this.#runtimeOf(t);
+      const until = Math.max(t.capacity?.until ? Date.parse(t.capacity.until) : 0, runtimeId ? this.quota.pausedUntil(runtimeId) : 0);
       if (until > at) {
         next = Math.min(next, until);
         continue;
@@ -388,35 +402,54 @@ export class Runner extends EventEmitter {
       if (this.running.has(t.id)) continue; // previous turn still shutting down
       const machine = this.store.agent(t.agentId)?.machine;
       if (machine && this.workers?.full(machine)) continue; // that machine is busy; others may run
-      this.#turn(t);
+      const fresh = closeness(t) === NEW;
+      if (fresh) {
+        if (starting >= MAX_NEW_STARTS) continue;
+        // Little quota left: nothing new starts (the quota wakes the queue when its window ends). When all we know is
+        // that the limit was hit a while ago, one new todo at a time may find out whether the quota is back.
+        const hold = runtimeId ? this.quota.throttled(runtimeId) : '';
+        if (hold === 'low' || (hold === 'hit' && this.running.size > 0)) continue;
+        starting++;
+      }
+      this.#turn(t, fresh);
     }
     clearTimeout(this.capacityTimer);
     if (next < Infinity) {
-      this.capacityTimer = setTimeout(() => this.pump(), Math.max(50, next - Date.now() + 50));
+      this.capacityTimer = setTimeout(() => this.pump(), Math.min(2 ** 31 - 1, Math.max(50, next - Date.now() + 50)));
       this.capacityTimer.unref?.();
     }
   }
 
   /**
    * The runtime refused because it is at its usage or rate limit. Nobody can decide that away: the todo waits
-   * in the queue and runs again by itself, a few times with growing pauses, before it counts as failed.
+   * in the queue and runs again by itself. When the runtime says when the limit resets, it waits until then, as
+   * often as it takes; when it does not, it tries a few times with growing pauses before it counts as failed.
    */
-  #waitForCapacity(t, message, pending) {
-    if (!/usage limit|rate[ _-]?limit|limit reached|hit your limit|out of (extra )?usage|quota|overloaded|too many requests|\b(429|529)\b/i.test(message)) return false;
-    const tries = (t.capacity?.tries || 0) + 1;
-    const wait = this.capacityWaitMs[tries - 1];
+  #waitForCapacity(t, message, pending, runtimeId) {
+    const exact = this.quota.resetOf(runtimeId, message);
+    const tries = (t.capacity?.tries || 0) + (exact ? 0 : 1);
+    const wait = exact ? 0 : this.capacityWaitMs[tries - 1];
+    const hit = this.quota.hit(runtimeId, message, wait ?? this.capacityWaitMs.at(-1)); // everything else on this runtime waits too
+    if (!hit) return false;
     if (wait === undefined) {
       delete t.capacity;
       return false;
     }
-    t.capacity = { tries, until: new Date(Date.now() + wait).toISOString() };
+    t.capacity = { tries, until: new Date(hit.until).toISOString(), ...(hit.exact ? { exact: true } : {}) };
     pending.forEach((m) => (m.pending = true)); // what the person said still has to reach the agent
-    this.addMessage(t, 'system', `The agent's runtime is at its usage limit. Waiting and trying again at ${t.capacity.until} (attempt ${tries} of ${this.capacityWaitMs.length}); nothing is needed from you.`, { kind: 'capacity' });
+    this.addMessage(
+      t,
+      'system',
+      hit.exact
+        ? `The agent's runtime is at its usage limit, which resets at ${t.capacity.until}. This goes on by itself then; nothing is needed from you.`
+        : `The agent's runtime is at its usage limit. Waiting and trying again at ${t.capacity.until} (attempt ${tries} of ${this.capacityWaitMs.length}); nothing is needed from you.`,
+      { kind: 'capacity' },
+    );
     this.setPhase(t, 'queued');
     return true;
   }
 
-  async #turn(t) {
+  async #turn(t, fresh = false) {
     const d = this.store.data;
     const agent = this.store.agent(t.agentId) || d.agents[0];
     const kind = t.revision === 'plan' || (t.mode === 'plan' && !t.planApproved) ? 'plan' : 'build';
@@ -424,6 +457,8 @@ export class Runner extends EventEmitter {
     // A remote machine picks among its own installed runtimes; locally we resolve here.
     const runtimeId = agent?.machine ? wanted || 'auto' : resolveRuntime(wanted);
     const ctrl = new AbortController();
+    ctrl.fresh = fresh; // its very first turn: counts against MAX_NEW_STARTS
+    t.begun = true;
     this.running.set(t.id, ctrl);
     this.setPhase(t, kind === 'plan' ? 'planning' : 'building');
     t.live = '';
@@ -502,10 +537,10 @@ export class Runner extends EventEmitter {
       } else if (ctrl.signal.aborted) {
         this.addMessage(t, 'system', 'Stopped.');
         // stop()/close() already set the phase
-      } else {
+      } else if (!this.#waitForCapacity(t, e.message, pending, agent?.machine ? '' : ctrl.lastRuntime || runtimeId)) {
         t.error = e.message;
         this.addMessage(t, 'system', e.message, { error: true });
-        if (!this.#waitForCapacity(t, e.message, pending)) this.setPhase(t, 'failed');
+        this.setPhase(t, 'failed');
       }
     } finally {
       clearTimeout(ctrl.budgetTimer);
@@ -631,6 +666,7 @@ export class Runner extends EventEmitter {
       if (!machine) t.sessionMachine = '';
     }
     t.live = '';
+    if (!machine) this.quota.ok(runtimeId);
     this.#recordRun(t, label ? { id: label } : agent, runtimeId, kind, started, fresh ? res.usage : this.#ownCost(t, res, resumed), true);
     this.#checkBudget(t, ctrl);
     return res;
