@@ -135,6 +135,54 @@ function Evidence({ todo }: { todo: Todo }) {
   );
 }
 
+/** The acceptance checklist, item by item, with the proof the agent gave for each. */
+function Checklist({ todo }: { todo: Todo }) {
+  const t = useT();
+  const list = todo.checklist;
+  if (!list?.items?.length) return null;
+  const proof = new Map((todo.proof?.items || []).map((x) => [x.id, x]));
+  const kinds = new Map(((todo as any).evidence || []).map((f: { name: string; kind: string }) => [f.name, f.kind]));
+  const url = (n: string) => `/api/todos/${todo.number}/evidence/${encodeURIComponent(n)}`;
+  return (
+    <div className="checklist">
+      <div className="small muted">
+        {t.checklist} · {list.source === 'requirement' ? `${t.checklistFromCard} ${list.ref || ''}` : t.checklistFromTask}
+      </div>
+      {list.items.map((x) => {
+        const p = proof.get(x.id);
+        const state = !todo.proof ? 'wait' : !p?.ok ? 'missing' : p.result === 'fail' ? 'fail' : 'ok';
+        return (
+          <div key={x.id} className={`cl-item ${state}`}>
+            <div className="cl-head">
+              <span className="cl-id">{x.id}</span>
+              <span className="grow">{x.text}</span>
+              <span className={`cl-state ${state}`}>{state === 'wait' ? t.proofWaiting : state === 'missing' ? t.proofMissing : state === 'fail' ? t.proofFail : t.proofOk}</span>
+            </div>
+            {p?.evidence && <pre className="cl-evidence">{p.evidence}</pre>}
+            {p?.files && p.files.length > 0 && (
+              <div className="evidence">
+                {p.files.map((f) =>
+                  kinds.get(f) === 'image' ? (
+                    <a key={f} className="ev-image" href={url(f)} target="_blank" rel="noreferrer">
+                      <img src={url(f)} alt={f} loading="lazy" />
+                      <span className="tiny muted ellipsis">{f}</span>
+                    </a>
+                  ) : (
+                    <a key={f} className="ev-file" href={url(f)} target="_blank" rel="noreferrer">
+                      <Icon name="file" size={14} />
+                      <span className="grow ellipsis">{f}</span>
+                    </a>
+                  ),
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** What the quality gates found: check results and the AI review. */
 function Quality({ todo }: { todo: Todo }) {
   const t = useT();
@@ -292,6 +340,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
   const [error, setError] = useState('');
   const [title, setTitle] = useState(todo?.title || '');
   const [tab, setTab] = useState<'thread' | 'changes' | 'evidence'>('thread');
+  const hasChecklist = (todo?.checklist?.items?.length || 0) > 0;
   const [comments, setComments] = useState<LineComment[]>([]);
   useEffect(() => setComments([]), [todo?.id]);
   const sendComments = () =>
@@ -476,7 +525,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
             <span className="spinner" /> {t.mergeQueue}: {Math.max(1, state.todos.filter((x) => x.phase === 'merging' && x.projectId === todo.projectId && ((x as any).mergeQueuedAt || '') <= ((todo as any).mergeQueuedAt || '')).length)} / {state.todos.filter((x) => x.phase === 'merging' && x.projectId === todo.projectId).length} {t.inQueue}
           </div>
         )}
-        {(todo.diff || (todo as any).evidence?.length > 0) && (
+        {(todo.diff || (todo as any).evidence?.length > 0 || hasChecklist) && (
           <div className="seg drawer-tabs">
             <button className={tab === 'thread' ? 'on' : ''} onClick={() => setTab('thread')}>
               {t.conversation}
@@ -486,16 +535,17 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
                 {t.changes} · {(todo.diff.match(/^diff --git /gm) || []).length}
               </button>
             )}
-            {(todo as any).evidence?.length > 0 && (
+            {((todo as any).evidence?.length > 0 || hasChecklist) && (
               <button className={tab === 'evidence' ? 'on' : ''} onClick={() => setTab('evidence')}>
-                {t.evidence} · {(todo as any).evidence.length}
+                {hasChecklist ? `${t.checklist} · ${(todo.proof?.items || []).filter((x) => x.ok).length}/${todo.checklist!.items.length}` : `${t.evidence} · ${(todo as any).evidence.length}`}
               </button>
             )}
           </div>
         )}
-        {tab === 'evidence' && (todo as any).evidence?.length ? (
+        {tab === 'evidence' && ((todo as any).evidence?.length || hasChecklist) ? (
           <div className="thread">
-            <Evidence todo={todo} />
+            <Checklist todo={todo} />
+            {(todo as any).evidence?.length > 0 && <Evidence todo={todo} />}
           </div>
         ) : tab === 'changes' && todo.diff ? (
           <div className="thread">

@@ -8,6 +8,8 @@ export interface Todo {
   worktree?: string | null; branch?: string; diffStat?: string; diff?: string; stage?: 'setup' | 'verifying' | 'fixing' | 'reviewing' | null; base?: string; ref?: string; files?: string[] | null;
   question?: { text: string; options: string[]; at: string; recommend?: string } | null; leadPending?: { gate: string; at: string } | null; leadAsk?: { text: string; options: string[]; recommend: string; why: string; blocks?: string[] } | null; ruleId?: string | null; parentId?: string | null; depth?: number;
   pr?: { number: number; url: string; base: string; state?: string } | null; event?: { source: string; type: string; url: string; text: string } | null;
+  checklist?: { source: 'requirement' | 'description'; ref?: string; items: { id: string; text: string }[] } | null;
+  proof?: { items: { id: string; text: string; result: 'pass' | 'fail' | ''; evidence: string; files: string[]; absent?: string[]; ok: boolean }[]; missing: string[]; failed: string[]; at: string } | null;
   checks?: { results: CheckResult[]; passed: boolean; fixes: number; at: string } | null; review?: { reviewer: string; summary: string; findings: Finding[]; at: string } | null; error?: string | null; createdAt: string; updatedAt: string; scheduleId?: string | null;
 }
 export interface CheckResult { command: string; ok: boolean; code: number; durationMs: number; output: string }

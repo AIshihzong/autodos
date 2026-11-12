@@ -11,6 +11,7 @@ import { isConfirm, isDrop, requirementText } from './requirements.js';
 import { leadOptions, leadPrompt, parseLead, ownerHits } from './lead.js';
 import { parseConfig } from './autopilot.js';
 import { runtimes } from './runtimes.js';
+import { parseAcceptance, buildChecklist, checklistBlock, parseProof, checkProof, hasText, missingProof, sendBackText } from './checklist.js';
 
 process.env.AUTODOS_ALLOW_LOCAL_CHANNELS = '1';
 let srv;
@@ -1341,5 +1342,219 @@ test('requirements: nothing is built before the customer confirms the card; smal
   } finally {
     srv.chief.analyze = null;
     project.analyst = false;
+  }
+});
+
+test('checklist: acceptance points become numbered items; the card comes first, the description second, and nothing is made up', () => {
+  // The "验收" section of a task description, one item per bullet; the sections around it are not items.
+  const desc = '交付：\n- 写进指示\n\n验收：\n- 新任务的指示里能看到清单\n- 少一条证据的交付会被退回，\n  并指明缺的是哪条\n- npm test 全部通过\n\n约束：只合进 self/main';
+  assert.deepEqual(parseAcceptance(desc), [
+    { id: 'A1', text: '新任务的指示里能看到清单' },
+    { id: 'A2', text: '少一条证据的交付会被退回， 并指明缺的是哪条' },
+    { id: 'A3', text: 'npm test 全部通过' },
+  ]);
+  assert.deepEqual(parseAcceptance('Do it.\n\n## Acceptance criteria\n1. The page loads\n2) The count is right\n\nNotes: none').map((x) => x.text), ['The page loads', 'The count is right']);
+  assert.deepEqual(parseAcceptance('x\n验收: 打开开关后界面变暗; 刷新后还在').map((x) => `${x.id} ${x.text}`), ['A1 打开开关后界面变暗', 'A2 刷新后还在']);
+  assert.deepEqual(parseAcceptance('**Acceptance:**\nthe export has a header row\nthe file opens in Excel\n\nOut of scope: PDF').length, 2);
+  // No acceptance section: no items. A sentence that merely mentions the word is not a section.
+  assert.deepEqual(parseAcceptance('Fix the typo on the about page.'), []);
+  assert.deepEqual(parseAcceptance('验收通过后再合并。\n- 这不是验收项'), []);
+  assert.deepEqual(parseAcceptance('验收：\n\n约束：不推送'), []);
+  assert.deepEqual(parseAcceptance(''), []);
+
+  // Source: the card the customer confirmed wins over the description; without a card, the description; else none.
+  const reqs = [{ id: 'rq1', number: 7, acceptance: ['打开开关后界面变暗', '默认关闭'] }, { id: 'rq2', number: 8, acceptance: [] }];
+  const fromCard = buildChecklist({ requirementId: 'rq1', description: desc }, reqs);
+  assert.equal(fromCard.source, 'requirement');
+  assert.equal(fromCard.ref, 'R7');
+  assert.deepEqual(fromCard.items, [{ id: 'A1', text: '打开开关后界面变暗' }, { id: 'A2', text: '默认关闭' }]);
+  assert.equal(buildChecklist({ requirementId: 'rq2', description: desc }, reqs).source, 'description', 'a card without acceptance points falls back to the description');
+  assert.equal(buildChecklist({ description: desc }, reqs).items.length, 3);
+  assert.equal(buildChecklist({ description: 'Fix the typo.' }, reqs), null);
+  assert.equal(buildChecklist({ requirementId: 'rq2', description: '' }, reqs), null);
+
+  // What the agent is told names every item and the block to end with; no checklist, no text.
+  const block = checklistBlock(fromCard);
+  assert.match(block, /验收清单（来自客户确认的需求 R7）/);
+  assert.match(block, /^A1\. 打开开关后界面变暗$/m);
+  assert.match(block, /^A2\. 默认关闭$/m);
+  assert.match(block, /```checklist/);
+  assert.match(block, /没有界面的条目不需要截图/);
+  assert.equal(checklistBlock(null), '');
+  assert.match(checklistBlock({ source: 'description', items: [{ id: 'A1', text: 'The page loads' }] }), /Acceptance checklist \(from the acceptance section of this task\)[\s\S]*^A1\. The page loads$/m);
+});
+
+test('checklist: whether each item has evidence is decided by code, and the send-back names the items', () => {
+  const checklist = { source: 'description', items: [{ id: 'A1', text: '指示里能看到清单' }, { id: 'A2', text: '缺证据会被退回' }, { id: 'A3', text: '界面上逐条展示' }, { id: 'A4', text: 'npm test 全部通过' }] };
+  const reply = (entries) => `改好了。\n\n\`\`\`checklist\n${JSON.stringify(entries)}\n\`\`\``;
+  const parsed = parseProof(reply([
+    { id: 'A1', result: 'pass', evidence: 'ok 12 - prompt carries A1\n# pass 12' },
+    { id: 'a2', result: 'pass', evidence: '  ', files: [] }, // nothing in it
+    { id: 'A3', result: 'pass', evidence: '', files: ['drawer.png', 'gone.png'] },
+    { id: 'A4', result: 'fail', evidence: '# fail 2\nnot ok 40 - lead' },
+    { id: 'A9', result: 'pass', evidence: 'an item nobody asked for' },
+  ]));
+  assert.equal(parsed.message, '改好了。', 'the block is kept as structure, not left in the message');
+  const proof = checkProof(checklist, parsed, [{ name: 'drawer.png' }]);
+  assert.deepEqual(proof.items.map((x) => [x.id, x.ok, x.result]), [['A1', true, 'pass'], ['A2', false, 'pass'], ['A3', true, 'pass'], ['A4', true, 'fail']]);
+  assert.deepEqual(proof.items[2].files, ['drawer.png'], 'only files that were really saved count');
+  assert.deepEqual(proof.items[2].absent, ['gone.png']);
+  assert.deepEqual(proof.missing, ['A2']);
+  assert.deepEqual(proof.failed, ['A4']);
+  // A file that was named but never saved is no evidence; neither is a word standing where proof should be.
+  assert.deepEqual(checkProof(checklist, parseProof(reply([{ id: 'A3', files: ['gone.png'] }, { id: 'A1', evidence: '已完成' }, { id: 'A2', evidence: 'N/A' }, { id: 'A4', evidence: '见上' }])), []).missing, ['A1', 'A2', 'A3', 'A4']);
+  for (const word of ['', ' ', '-', 'n/a', 'done', 'see above', '同上', '已通过', '...']) assert.equal(hasText(word), false, `"${word}" is not evidence`);
+  assert.equal(hasText('HTTP/1.1 200 OK {"id":3}'), true);
+  // No block at all, or one that cannot be read: every item is missing.
+  assert.equal(parseProof('All done, tests pass.'), null);
+  const none = checkProof(checklist, null, []);
+  assert.deepEqual(none.missing, ['A1', 'A2', 'A3', 'A4']);
+  assert.equal(none.absent, true);
+  const broken = checkProof(checklist, parseProof('x\n```checklist\n[{"id": "A1", evidence: oops}]\n```'), []);
+  assert.equal(broken.unreadable, true);
+  assert.equal(broken.missing.length, 4);
+
+  const t = { number: 9, title: '验收清单', phase: 'review', checklist, proof, files: ['a.txt'], messages: [] };
+  assert.deepEqual(missingProof(t), ['A2']);
+  assert.deepEqual(missingProof({ ...t, proof: null }), ['A1', 'A2', 'A3', 'A4'], 'a delivery without proof proves nothing');
+  assert.deepEqual(missingProof({ title: 'x' }), [], 'no checklist: nothing to miss');
+  const back = sendBackText(t);
+  assert.match(back, /验收清单有 1 条缺证据（共 4 条）/);
+  assert.match(back, /^- A2\. 缺证据会被退回$/m);
+  assert.ok(!/A1\.|A3\.|A4\./.test(back), 'only the missing item is named');
+  assert.match(sendBackText({ ...t, proof: checkProof(checklist, parseProof(reply([{ id: 'A3', files: ['gone.png'] }])), []) }), /- A3\. 界面上逐条展示（写了文件 gone\.png，但 \.autodos\/evidence\/ 里没有）/);
+  assert.match(sendBackText({ ...t, proof: none }), /没有验收清单的自证块，4 条都缺证据/);
+  assert.match(sendBackText({ number: 1, title: 'Export', checklist: { items: [{ id: 'A1', text: 'The file opens' }] }, proof: null }), /no checklist block[\s\S]*- A1\. The file opens/);
+
+  // The lead cannot accept a delivery with an unproven item or one reported as not met, whatever it thinks.
+  const o = leadOptions(t, { checks: [] }, {});
+  assert.deepEqual(o.allowed, ['send_back', 'escalate']);
+  assert.ok(o.blocks.some((b) => /checklist item A2 has no evidence/.test(b)));
+  assert.ok(o.blocks.some((b) => /reports checklist item A4 as not met/.test(b)));
+  const full = { ...t, proof: checkProof(checklist, parseProof(reply(checklist.items.map((x) => ({ id: x.id, result: 'pass', evidence: `ok - ${x.id}` })))), []) };
+  assert.deepEqual(leadOptions(full, { checks: [] }, {}).allowed, ['approve', 'send_back', 'escalate']);
+  // With all evidence in, the lead reads the checklist item by item in its prompt.
+  const prompt = leadPrompt(full, { name: 'P' }, leadOptions(full, { checks: [] }, {}));
+  assert.match(prompt, /Acceptance checklist \(from the task's acceptance section\)/);
+  assert.match(prompt, /A2\. 缺证据会被退回\n   Engineer's result: pass\n   Evidence:\n   \| ok - A2/);
+  assert.ok(!/Acceptance checklist/.test(leadPrompt({ number: 1, title: 'x', phase: 'review', messages: [] }, { name: 'P' }, { allowed: ['approve'] })));
+});
+
+test('checklist: the agent sees it in its instructions, a delivery missing one proof is sent back by the lead with the item named, and a complete one lands', async () => {
+  const repo = mkRepo('repo-checklist');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  await call('PATCH', `/projects/${p.id}`, { checks: ['test -f a.txt'], lead: { decide: true } });
+  const orig = runtimes.demo.run;
+  const think = srv.lead.think;
+  const prompts = [];
+  let thought = 0;
+  srv.lead.think = function (...a) {
+    thought++;
+    return think.apply(this, a);
+  };
+  const thoughtAtReturn = [];
+  runtimes.demo.run = async (o) => {
+    if (o.kind !== 'build' || !/Checklist job/.test(o.title || o.prompt)) return orig(o);
+    prompts.push(o.prompt);
+    const first = prompts.length === 1;
+    if (!first) thoughtAtReturn.push(thought);
+    fs.writeFileSync(path.join(o.cwd, 'feature.txt'), `v${prompts.length}\n`);
+    fs.writeFileSync(path.join(o.cwd, '.autodos', 'evidence', 'api.json'), '{"ok":true}');
+    const proof = [
+      { id: 'A1', result: 'pass', evidence: '$ cat feature.txt\nv1' },
+      { id: 'A2', result: 'pass', evidence: first ? '' : '$ curl -s localhost/api/x\n{"ok":true}', files: first ? [] : ['api.json'] },
+    ];
+    return { text: `Wrote the feature.\n\n\`\`\`checklist\n${JSON.stringify(proof)}\n\`\`\``, sessionId: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 }, simulated: true };
+  };
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Checklist job', description: 'Add the feature file.\n\n验收：\n- feature.txt 存在\n- 接口返回 ok\n\n约束：不推送', projectId: p.id, start: true });
+    // Sent back by code, with the item named, before any model looked at the change.
+    const back = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return x.messages.some((m) => m.lead && /A2/.test(m.text)) && x;
+    }, 30000);
+    assert.match(prompts[0], /验收清单（来自任务描述的“验收”段）/);
+    assert.match(prompts[0], /^A1\. feature\.txt 存在$/m);
+    assert.match(prompts[0], /^A2\. 接口返回 ok$/m);
+    assert.match(prompts[0], /```checklist/);
+    const note = back.messages.find((m) => m.lead && /A2/.test(m.text));
+    assert.match(note.text, /验收清单有 1 条缺证据（共 2 条）/);
+    assert.match(note.text, /^- A2\. 接口返回 ok$/m);
+    assert.ok(!/A1\./.test(note.text), 'the proven item is not sent back');
+    assert.ok(back.messages.some((m) => m.kind === 'checklist' && m.error && /1\/2 items have evidence; checklist item A2 has no evidence/.test(m.text)));
+    assert.ok(back.messages.some((m) => m.kind === 'lead' && /The lead sent it back: checklist item A2 has no evidence/.test(m.text)));
+    assert.ok(!back.messages.some((m) => m.role === 'agent' && /```checklist/.test(m.text)), 'the block is stored as structure');
+    assert.ok(!fs.existsSync(path.join(repo, 'feature.txt')), 'nothing merged on an unproven delivery');
+
+    // The second delivery proves both: only now does the lead judge the content, and it lands.
+    await waitFor(async () => (await phaseOf(t.number)) === 'done', 40000);
+    assert.equal(prompts.length, 2);
+    assert.deepEqual(thoughtAtReturn, [0], 'the model was not asked about the incomplete delivery');
+    assert.equal(thought, 1, 'the content review ran once, on the complete delivery');
+    assert.match(prompts[1], /A2/);
+    assert.match(prompts[1], /```checklist/, 'the send-back turn is told the format again');
+    const done = await todoOf(t.number);
+    assert.deepEqual(done.checklist.items, [{ id: 'A1', text: 'feature.txt 存在' }, { id: 'A2', text: '接口返回 ok' }]);
+    assert.equal(done.checklist.source, 'description');
+    assert.deepEqual(done.proof.missing, []);
+    assert.deepEqual(done.proof.items.map((x) => [x.id, x.ok, x.files]), [['A1', true, []], ['A2', true, ['api.json']]]);
+    assert.match(done.proof.items[1].evidence, /\{"ok":true\}/);
+    assert.deepEqual(done.proofReturns.map((x) => x.missing), [['A2']]);
+    assert.ok(done.evidence.some((e) => e.name === 'api.json'));
+    assert.ok(fs.existsSync(path.join(repo, 'feature.txt')));
+    const log = srv.store.project(p.id).leadLog.filter((x) => x.todo === t.number).map((x) => x.decision);
+    assert.deepEqual(log, ['send_back', 'approve']);
+
+    // A task without acceptance points gets no checklist: its instructions and its flow are what they were.
+    prompts.length = 0;
+    const { body: u } = await call('POST', '/todos', { title: 'Checklist job plain', description: 'Just add the file.', projectId: p.id, start: true });
+    await waitFor(async () => (await phaseOf(u.number)) === 'done', 40000);
+    const plain = await todoOf(u.number);
+    assert.equal(prompts.length, 1);
+    assert.ok(!/```checklist|验收清单|Acceptance checklist/i.test(prompts[0]));
+    assert.equal(plain.checklist, undefined);
+    assert.equal(plain.proof, undefined);
+    assert.ok(!plain.messages.some((m) => m.kind === 'checklist'));
+    assert.ok(!plain.messages.some((m) => /The lead sent it back/.test(m.text)));
+  } finally {
+    runtimes.demo.run = orig;
+    srv.lead.think = think;
+  }
+});
+
+test('checklist: without a lead an unproven delivery never lands by itself, and a todo from a confirmed card carries the card\'s points', async () => {
+  const repo = mkRepo('repo-checklist2');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  await call('PATCH', `/projects/${p.id}`, { checks: ['test -f a.txt'], autopilot: { accept: true } });
+  const orig = runtimes.demo.run;
+  const prompts = [];
+  runtimes.demo.run = async (o) => {
+    if (o.kind !== 'build' || !/Card job/.test(o.title || o.prompt)) return orig(o);
+    prompts.push(o.prompt);
+    fs.writeFileSync(path.join(o.cwd, 'card.txt'), 'x\n');
+    return { text: 'Done, everything works.', sessionId: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 }, simulated: true };
+  };
+  srv.store.data.requirements ||= [];
+  srv.store.data.requirements.push({ id: 'rq-checklist', number: 990, projectId: p.id, title: '暗色模式', acceptance: ['打开开关后界面变暗', '默认关闭'], status: 'building', todoIds: [], updatedAt: new Date().toISOString() });
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Card job', description: '做开关。\n验收: 描述里的另一条', projectId: p.id });
+    srv.store.data.todos.find((x) => x.id === t.id).requirementId = 'rq-checklist';
+    await call('POST', `/todos/${t.number}/action`, { action: 'start' });
+    const x = await waitFor(async () => {
+      const y = await todoOf(t.number);
+      return y.phase === 'review' && y;
+    }, 30000);
+    assert.match(prompts[0], /验收清单（来自客户确认的需求 R990）/);
+    assert.match(prompts[0], /^A1\. 打开开关后界面变暗$/m);
+    assert.ok(!/A\d\. 描述里的另一条/.test(prompts[0]), 'the confirmed card comes before the description');
+    assert.equal(x.checklist.source, 'requirement');
+    assert.deepEqual(x.proof.missing, ['A1', 'A2']);
+    assert.match(x.gateReason, /checklist items A1, A2 have no evidence/);
+    assert.ok(x.messages.some((m) => m.kind === 'autopilot' && /Left at Review for you: checklist items A1, A2 have no evidence/.test(m.text)));
+    assert.ok(!fs.existsSync(path.join(repo, 'card.txt')));
+    await call('POST', `/todos/${t.number}/action`, { action: 'close' });
+  } finally {
+    runtimes.demo.run = orig;
+    srv.store.data.requirements = srv.store.data.requirements.filter((r) => r.id !== 'rq-checklist');
   }
 });
