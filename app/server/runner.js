@@ -29,7 +29,7 @@ export class Runner extends EventEmitter {
     super();
     this.store = store;
     this.running = new Map(); // todoId -> AbortController
-    this.capacityWaitMs = [5, 15, 30, 60, 60].map((m) => m * 60_000); // waits after the runtime says it is at its limit without saying when it resets
+    this.capacityWaitMs = [5, 15, 30, 60, 60].map((m) => m * 60_000); // waits after the runtime says it is at its limit without saying when it resets; the last one repeats
     this.quota = new Quota(store); // the subscription's quota, shared with the lead and the chief
     this.quota.on('resume', () => this.pump());
     // Anything that was mid-run when the app quit goes back to the queue.
@@ -423,28 +423,24 @@ export class Runner extends EventEmitter {
   /**
    * The runtime refused because it is at its usage or rate limit. Nobody can decide that away: the todo waits
    * in the queue and runs again by itself. When the runtime says when the limit resets, it waits until then, as
-   * often as it takes; when it does not, it tries a few times with growing pauses before it counts as failed.
+   * often as it takes; when it does not, it tries again with growing pauses (the last one repeats) until a run
+   * goes through. It never counts as failed and nobody is asked: the person can still stop the todo.
    */
   #waitForCapacity(t, message, pending, runtimeId) {
     const exact = this.quota.resetOf(runtimeId, message);
     const tries = (t.capacity?.tries || 0) + (exact ? 0 : 1);
-    const wait = exact ? 0 : this.capacityWaitMs[tries - 1];
-    const hit = this.quota.hit(runtimeId, message, wait ?? this.capacityWaitMs.at(-1)); // everything else on this runtime waits too
+    const ladder = this.capacityWaitMs.length ? this.capacityWaitMs : this.quota.waitMs;
+    const hit = this.quota.hit(runtimeId, message, exact ? 0 : ladder[Math.min(tries, ladder.length) - 1]); // everything else on this runtime waits too
     if (!hit) return false;
-    if (wait === undefined) {
-      delete t.capacity;
-      return false;
-    }
     t.capacity = { tries, until: new Date(hit.until).toISOString(), ...(hit.exact ? { exact: true } : {}) };
     pending.forEach((m) => (m.pending = true)); // what the person said still has to reach the agent
-    this.addMessage(
-      t,
-      'system',
-      hit.exact
-        ? `The agent's runtime is at its usage limit, which resets at ${t.capacity.until}. This goes on by itself then; nothing is needed from you.`
-        : `The agent's runtime is at its usage limit. Waiting and trying again at ${t.capacity.until} (attempt ${tries} of ${this.capacityWaitMs.length}); nothing is needed from you.`,
-      { kind: 'capacity' },
-    );
+    const text = hit.exact
+      ? `The agent's runtime is at its usage limit, which resets at ${t.capacity.until}. This goes on by itself then; nothing is needed from you.`
+      : `The agent's runtime is at its usage limit. Waiting and trying again at ${t.capacity.until} (attempt ${tries}); nothing is needed from you.`;
+    // Past the growing pauses the same note is kept up to date, so a long wait does not fill the conversation.
+    const last = !hit.exact && tries > ladder.length ? t.messages.findLast((m) => m.kind === 'capacity') : null;
+    if (last) Object.assign(last, { text, at: now() });
+    else this.addMessage(t, 'system', text, { kind: 'capacity' });
     this.setPhase(t, 'queued');
     return true;
   }

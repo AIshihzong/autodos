@@ -1248,11 +1248,16 @@ test('runs: a resumed session is charged for its turn, not its whole history; a 
     await waitFor(async () => (await phaseOf(l2.number)) === 'review', 30000);
     assert.ok(!(await todoOf(l2.number)).capacity);
     await call('POST', `/todos/${l2.number}/action`, { action: 'close' });
-    // It never lifts: after the waits it fails like any other error.
-    refuse = 99;
+    // It stays for longer than the growing pauses: the todo keeps waiting and trying, never fails, and goes on once it lifts.
+    refuse = 5;
     const { body: n } = await call('POST', '/todos', { title: 'Limited forever', projectId: p.id, start: true });
-    await waitFor(async () => (await phaseOf(n.number)) === 'failed', 30000);
-    assert.equal((await todoOf(n.number)).messages.filter((m) => m.kind === 'capacity').length, 2);
+    const phases = new Set();
+    await waitFor(async () => (phases.add(await phaseOf(n.number)), phases.has('review') || phases.has('failed')), 30000);
+    assert.ok(!phases.has('failed'), 'a usage limit never fails the todo');
+    assert.ok(refuse < 0, 'it was refused five times and then ran');
+    const waitedOut = await todoOf(n.number);
+    assert.equal(waitedOut.messages.filter((m) => m.kind === 'capacity').length, 2);
+    assert.ok(!waitedOut.messages.some((m) => m.error) && !waitedOut.error && !waitedOut.capacity);
     await call('POST', `/todos/${n.number}/action`, { action: 'close' });
   } finally {
     runtimes.demo.run = real;
