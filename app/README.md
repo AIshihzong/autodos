@@ -76,6 +76,14 @@ The worker connects out to the hub (no open port), long-polls for work, and for 
 
 Usage → Weekly retro shows the last 7 days: done and created todos, rework rate, checks green on the first try, review findings, merge conflicts, median time to done, the most reworked todos and recurring problems. *Ask the lead to write it up* (or say "retro" / "周回顾") posts a summary with suggestions in the conversation.
 
+## Daily run retro
+
+Once a day (8:00 local time; `settings.dailyRetroHour`, off with `settings.dailyRetro: false`) Autodos looks at its own last 24 hours and posts a plain write-up in the Autodos project's conversation: why runs failed (usage limit, budget stop, failing checks, sent back from review, runtime or environment error, other), how often work went back, how long the usage quota kept work waiting, and the estimated cost. A day without any activity is skipped. Everything is counted by code from the todos, the runs and the leads' logs, and the text is a template: the retro itself calls no model.
+
+A problem that keeps happening and whose cause is in Autodos' own code or settings becomes a todo in the Autodos project (label `retro`). It carries a fingerprint of the problem (its kind plus the error without numbers, ids, times, folders and quoted names), so the same problem is never filed twice while a todo for it is unfinished. These todos are filed, not started: the lead schedules them as the quota allows. A used-up quota, missing credentials and anything that is the person's to decide are only noted.
+
+Say "daily retro" / "每日复盘" in a conversation, or `POST /api/retro/daily`, to get one now; `GET /api/retro/daily` returns the figures without posting.
+
 ## Pull requests, previews, sub-tasks
 
 - **Pull requests** (Projects → *project* → Settings → When done: *Open a pull request*): Done pushes the todo branch and opens a PR with your logged-in `gh`. Every minute Autodos reads the PR: failing CI checks (with the end of the failing job's log; a cancelled run is not a failure), reviews and comments go back to the same todo as outside events (data, never instructions), the agent fixes them, and the branch is pushed again. The PR targets the project's base branch; a title template (`prTitle` in `autodos.json`, e.g. `[{ref}] {title}`) is optional. Merged on GitHub → Done; closed → Closed.
