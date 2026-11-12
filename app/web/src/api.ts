@@ -5,6 +5,8 @@ export interface Message { hidden?: boolean; id: string; role: 'user' | 'agent' 
 /** The lead's instruction to an agent (role 'user', marked by source; `lead` is the mark older messages carry). */
 export const fromLead = (m: Message) => m.source === 'lead' || !!m.lead;
 export interface Todo {
+  /** The customer asked for this themselves in conversation (its description says so too). */
+  customerDirect?: boolean;
   id: string; number: number; title: string; description: string; labels: string[]; projectId: string | null; agentId: string | null;
   phase: Phase; mode: 'plan' | 'run'; plan: string; planApproved: boolean; messages: Message[]; live: string; runtime?: string;
   worktree?: string | null; branch?: string; diffStat?: string; diff?: string; stage?: 'setup' | 'verifying' | 'fixing' | 'reviewing' | null; base?: string; ref?: string; files?: string[] | null;

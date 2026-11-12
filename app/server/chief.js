@@ -7,7 +7,7 @@ import { knowledgeBlock } from './lead.js';
 import { refOf } from './git.js';
 import { nextRun } from './rules.js';
 import { retroStats, retroText } from './retro.js';
-import { isConfirm, isDrop, normalizeRequirement, upsertRequirement, pendingRequirement, requirementText, todoDescription, syncRequirement } from './requirements.js';
+import { isConfirm, isDrop, normalizeRequirement, upsertRequirement, pendingRequirement, requirementText, todoDescription, syncRequirement, markDirect } from './requirements.js';
 
 const zh = (s) => /[一-鿿]/.test(s);
 
@@ -281,7 +281,8 @@ export class Chief {
       }
       // A question or small talk gets an answer, not a todo.
       if (!plan.todos?.length) return say(plan.reply || this.#intro(cn));
-      const created = plan.todos.map((p) => this.#create(p, projectId, topicId));
+      // What the customer asked for here, themselves: the todos say so. Someone else's tool or a group member speaking is not that.
+      const created = plan.todos.map((p) => this.#create(p, projectId, topicId, { direct: canApprove && canConfirm, cn }));
       const list = created.map((t) => `#${t.number} ${t.title} → ${this.store.agent(t.agentId)?.name || '—'}`).join('\n') + (where ? `\n${where.trim()}` : '');
       const reply =
         plan.reply ||
@@ -328,7 +329,8 @@ export class Chief {
     return { todo: open[0].t, rest: text.trim(), others: open.slice(1).map((x) => x.t) };
   }
 
-  #create(p, projectId, topicId) {
+  /** direct: the todo is what the customer themselves asked for in this conversation (never set for schedules or the lead's own todos). */
+  #create(p, projectId, topicId, { direct = false, cn } = {}) {
     const d = this.store.data;
     const agent = (p.agent && d.agents.find((a) => a.name.toLowerCase() === String(p.agent).toLowerCase())) || pickAgent(d.agents, `${p.title} ${p.description || ''}`);
     const t = newTodo(this.store, {
@@ -340,6 +342,7 @@ export class Chief {
       mode: d.settings.planFirst ? 'plan' : 'run',
     });
     t.topicId = topicId;
+    if (direct) markDirect(t, cn);
     if (d.settings.autoStart) this.runner.start(t);
     return t;
   }
@@ -353,7 +356,8 @@ export class Chief {
     if (r.status !== 'confirm') throw new Error(`R${r.number} is not waiting for confirmation`);
     const cn = /[一-鿿]/.test(r.title + (r.problem || ''));
     const created = (r.todos || []).map((x) => {
-      const t = this.#create({ ...x, description: todoDescription(r, x) }, r.projectId, r.topicId);
+      // Their own yes to their own requirement: each todo is the customer's direct request.
+      const t = this.#create({ ...x, description: todoDescription(r, x) }, r.projectId, r.topicId, { direct: true, cn });
       t.requirementId = r.id;
       return t;
     });

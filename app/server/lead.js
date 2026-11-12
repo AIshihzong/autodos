@@ -5,6 +5,7 @@
 import { id, now } from './store.js';
 import { runtimes, resolveRuntime } from './runtimes.js';
 import { memoryBlock, protectedHits, globMatch, CONFIG_FILE } from './quality.js';
+import { directBlock } from './requirements.js';
 
 /** Gates a lead can stand at. */
 export const LEAD_GATES = ['asking', 'confirm', 'review', 'failed'];
@@ -63,6 +64,7 @@ Between two reasonable technical options, pick one and say why. Follow the proje
     memoryBlock(project),
     knowledgeBlock(project),
     `Task #${t.number}: ${t.title}${t.description ? `\n${clip(t.description, 3000)}` : ''}`,
+    directBlock(t) ? `${directBlock(t)}\nFor you as the lead: do not send it back or turn it down because such a project rule says not to build it, and a result that only records the request (in IDEAS.md or elsewhere) instead of building it is not finished.` : '',
     t.movedAt ? 'This task was first filed in another project and has started over here; work or messages from before the move do not describe this repository.' : '',
   ];
   if (gate === 'asking') {

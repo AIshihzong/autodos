@@ -7,6 +7,7 @@
 import { createRequire } from 'node:module';
 import { id, now } from './store.js';
 import { newTodo } from './chief.js';
+import { markDirect } from './requirements.js';
 
 const zh = (s) => /[一-鿿]/.test(s || '');
 
@@ -262,6 +263,7 @@ export class FeishuLink {
         });
         t.topicId = topic.id;
         t.followUpOf = last.id;
+        if (canApprove) markDirect(t, zh(text)); // the owner's own words in the thread; a group member's are not the customer's order
         this.runner.start(t);
         await this.channel.addReaction(m.messageId, 'OK').catch(() => {});
         return;

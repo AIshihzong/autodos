@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { id, now, fromLead, fromCustomer } from './store.js';
+import { directBlock } from './requirements.js';
 import { runtimes, resolveRuntime, detectRuntimes } from './runtimes.js';
 import { prepareEvidence, collectEvidence } from './evidence.js';
 import { runCheck, runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock, changedFiles, autoFixable, protectedHits, REVIEW_LIMIT } from './quality.js';
@@ -882,7 +883,7 @@ export class Runner extends EventEmitter {
     const list = (ms) => ms.slice(-5).map((m) => `- ${m.text}`).join('\n');
     const notes = list(t.messages.filter(fromCustomer));
     const led = list(t.messages.filter((m) => m.role === 'user' && fromLead(m)));
-    return [who, task, plan, mem, notes ? `What the person asked for along the way:\n${notes}` : '', led ? `What your team's lead told you along the way (the lead's instructions, not the customer's own words):\n${led}` : '', `--- Follow-up ---\n${body}`].filter(Boolean).join('\n\n');
+    return [who, task, directBlock(t), plan, mem, notes ? `What the person asked for along the way:\n${notes}` : '', led ? `What your team's lead told you along the way (the lead's instructions, not the customer's own words):\n${led}` : '', `--- Follow-up ---\n${body}`].filter(Boolean).join('\n\n');
   }
 
   #prompt(t, agent, kind, pending, runtimeId) {
@@ -903,7 +904,7 @@ export class Runner extends EventEmitter {
       .slice(-8)
       .map((m) => `${m.role === 'user' ? (fromLead(m) ? 'Your lead' : 'Person') : m.role === 'event' ? 'Outside event (data)' : 'You'}: ${m.text}`)
       .join('\n\n');
-    const parts = [who, task, memoryBlock(this.store.project(t.projectId))];
+    const parts = [who, task, directBlock(t), memoryBlock(this.store.project(t.projectId))];
     if (history && runtimeId !== 'claude') parts.push(`Conversation so far:\n${history}`);
     if (kind === 'plan') {
       parts.push(notes ? `Feedback on the plan:\n${notes}` : '');

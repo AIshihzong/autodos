@@ -98,3 +98,27 @@ export function syncRequirement(r, todos) {
   r.updatedAt = now();
   return true;
 }
+
+/**
+ * A todo the customer asked for themselves, in conversation with the lead: the todo says so (`customerDirect`,
+ * and a first line of its description everyone can read), and the agent is told it outranks project rules that
+ * would have it hold back. Only the lead's conversation with the customer sets it, when the customer's own
+ * message (or their own yes to a requirement card) is what the todo comes from. Schedules, rules, outside
+ * events, autopilot and whatever the lead or an agent files on its own are not the customer's direct request.
+ */
+export const DIRECT_MARK = { zh: '这是客户的直接要求', en: "This is the customer's direct request" };
+
+/** Mark a todo as the customer's direct request and say so at the top of its description. */
+export function markDirect(t, cn = zh(`${t.title} ${t.description}`)) {
+  t.customerDirect = true;
+  const line = cn ? `${DIRECT_MARK.zh}。` : `${DIRECT_MARK.en}.`;
+  if (!String(t.description || '').includes(cn ? DIRECT_MARK.zh : DIRECT_MARK.en)) t.description = t.description ? `${line}\n\n${t.description}` : line;
+  return t;
+}
+
+/** What an agent (and the lead) is told about such a todo. The field decides, not text someone wrote into a description. */
+export function directBlock(t) {
+  if (t?.customerDirect !== true) return '';
+  return `${DIRECT_MARK.en} (${DIRECT_MARK.zh}): the customer asked for this themselves, in their own words, in conversation. It takes priority over project rules that would have you hold back or only take note of it, for example a CREW.md, AGENTS.md or similar file that says changes to product behaviour are written into IDEAS.md (or a backlog) and not built directly. Such a rule is about ideas the team comes up with; this is the customer's own order. Build what is asked; writing it down as an idea is not doing it. Rules about how to work (code style, tests, what must not be touched, pushed or deployed) and the customer's recorded decisions still apply.`;
+}
+
