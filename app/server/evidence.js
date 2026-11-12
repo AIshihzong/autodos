@@ -36,12 +36,15 @@ export function collectEvidence(cwd, keepDir) {
   const out = [];
   for (const f of files) {
     if ((total += f.st.size) > MAX_TOTAL) break;
-    const safe = f.name.replace(/[^\w.\- ]+/g, '_').slice(0, 120);
+    const safe = safeName(f.name);
     fs.copyFileSync(path.join(src, f.name), path.join(keepDir, safe));
     out.push({ name: safe, size: f.st.size, at: f.st.mtime.toISOString(), kind: kindOf(safe) });
   }
   return out;
 }
+
+/** The name a file is kept under. */
+export const safeName = (name) => path.basename(String(name || '').trim()).replace(/[^\w.\- ]+/g, '_').slice(0, 120);
 
 export function kindOf(name) {
   const ext = path.extname(name).toLowerCase();

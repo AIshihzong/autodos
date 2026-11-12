@@ -208,6 +208,13 @@ const sleep = (ms, signal) =>
     signal?.addEventListener('abort', () => (clearTimeout(t), rej(new Error('Stopped'))), { once: true });
   });
 
+/** The demo agent answers an acceptance checklist too, and says plainly that nothing was really checked. */
+function demoProof(prompt) {
+  if (!/```checklist/.test(prompt)) return [];
+  const ids = [...new Set([...String(prompt).matchAll(/^(A\d+)\. /gm)].map((m) => m[1]))];
+  return ids.length ? ['```checklist\n' + JSON.stringify(ids.map((id) => ({ id, result: 'pass', evidence: `Simulated run: nothing was really checked for ${id}.`, files: [] }))) + '\n```'] : [];
+}
+
 // Simulated runtime so the app is fully usable without any agent installed.
 const demo = {
   async run({ prompt, kind, signal, onText, title = 'the task' }) {
@@ -220,7 +227,7 @@ const demo = {
             ? ['I looked at the code. One choice is yours.', '```ask\nquestion: Keep the old layout or switch to the new one?\n- Keep the old layout\n- Switch to the new one\n```']
           : kind === 'review'
             ? ['{"summary": "Simulated review: no problems found.", "findings": []}']
-          : [`› Read project files`, `› Edit 2 files`, `› Run tests (all passing)`, `Done: “${title}”. This is a simulated run, so no files were changed. Install Claude Code or Codex and switch the agent's runtime to run it for real.`];
+          : [`› Read project files`, `› Edit 2 files`, `› Run tests (all passing)`, `Done: “${title}”. This is a simulated run, so no files were changed. Install Claude Code or Codex and switch the agent's runtime to run it for real.`, ...demoProof(prompt)];
     let text = '';
     for (const l of lines) {
       await sleep(500 + Math.random() * 700, signal);

@@ -6,6 +6,7 @@ import { id, now, fromLead, fromCustomer } from './store.js';
 import { directBlock } from './requirements.js';
 import { runtimes, resolveRuntime, detectRuntimes } from './runtimes.js';
 import { prepareEvidence, collectEvidence } from './evidence.js';
+import { buildChecklist, checklistBlock, parseProof, checkProof, missingProof, missingLine } from './checklist.js';
 import { runCheck, runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock, changedFiles, autoFixable, protectedHits, REVIEW_LIMIT } from './quality.js';
 import { ensureWorktree, commitAll, landBranch, removeWorktree, diffStat, diffText, diffFiles, diffTruncated, baseOf, baseRef, branchName, isGitRepo, git } from './git.js';
 
@@ -190,7 +191,7 @@ export class Runner extends EventEmitter {
     }
     const started = t.phase !== 'todo';
     // Everything that described the work in the old project: the next turn starts clean in the new one.
-    for (const k of ['worktree', 'branch', 'base', 'setupDone', 'sessionId', 'sessionMachine', 'files', 'diff', 'diffStat', 'checks', 'checkLog', 'review', 'evidence', 'question', 'revision', 'stage', 'gateReason', 'leadPending', 'leadAsk', 'leadHold', 'autoAccepting', 'autoAccepted', 'remoteJob', 'mergeLanded', 'mergeQueuedAt', 'sessionCost', 'capacity', 'budgetExtensions']) delete t[k];
+    for (const k of ['worktree', 'branch', 'base', 'setupDone', 'sessionId', 'sessionMachine', 'files', 'diff', 'diffStat', 'checks', 'checkLog', 'review', 'evidence', 'checklist', 'proof', 'question', 'revision', 'stage', 'gateReason', 'leadPending', 'leadAsk', 'leadHold', 'autoAccepting', 'autoAccepted', 'remoteJob', 'mergeLanded', 'mergeQueuedAt', 'sessionCost', 'capacity', 'budgetExtensions']) delete t[k];
     t.movedAt = now(); // what was said before this was about another place
     t.plan = '';
     t.planApproved = false;
@@ -448,6 +449,7 @@ export class Runner extends EventEmitter {
       prepareEvidence(cwd);
       stopped();
       this.#armBudget(t, ctrl);
+      if (kind !== 'plan') this.#checklist(t);
       const prompt = this.#prompt(t, agent, kind, pending, runtimeId);
       const res = await this.#agentTurn(t, { agent, runtimeId, kind, prompt, cwd, ctrl });
       t.revision = null;
@@ -463,9 +465,17 @@ export class Runner extends EventEmitter {
         this.addMessage(t, 'agent', res.text, { agentId: agent?.id, kind: 'plan', durationMs: Date.now() - started });
         this.setPhase(t, 'confirm');
       } else {
-        this.addMessage(t, 'agent', res.text || '(no summary)', { agentId: agent?.id, durationMs: Date.now() - started });
+        // The delivery ends with the agent's proof for each checklist item: kept on the todo, not in the message.
+        const proof = t.checklist ? parseProof(res.text) : null;
+        this.addMessage(t, 'agent', (proof ? proof.message : res.text) || '(no summary)', { agentId: agent?.id, durationMs: Date.now() - started });
         await this.#qualityGates(t, { agent, runtimeId, cwd, ctrl });
         t.evidence = collectEvidence(cwd, path.join(this.store.dir, 'evidence', t.id));
+        if (t.checklist) {
+          t.proof = { ...checkProof(t.checklist, proof, t.evidence), at: now() };
+          const missing = missingProof(t);
+          const n = t.checklist.items.length;
+          this.addMessage(t, 'system', missing.length ? `Acceptance checklist: ${n - missing.length}/${n} items have evidence; ${missingLine(missing)}.` : `Acceptance checklist: all ${n} items have evidence.`, { kind: 'checklist', error: missing.length > 0 });
+        }
         const project = this.store.project(t.projectId);
         stopped();
         if (t.worktree && project) {
@@ -535,6 +545,10 @@ export class Runner extends EventEmitter {
     const s = this.store.data.settings;
     const files = t.files;
     if (!Array.isArray(files)) return 'its change set could not be read';
+    // What the task had to show is not shown: never landed unattended, whatever else is green.
+    const unproven = missingProof(t);
+    if (unproven.length) return missingLine(unproven);
+    if (t.proof?.failed?.length) return `the agent reports checklist item${t.proof.failed.length > 1 ? 's' : ''} ${t.proof.failed.join(', ')} as not met`;
     if ((t.autoAccepted || 0) >= AUTO_ACCEPT_LIMIT) return `it already came back from the merge queue ${AUTO_ACCEPT_LIMIT} times`;
     // Nothing changed: nothing to land. For an item from the backlog that means the work was not done, which the person should see.
     if (!files.length) return t.backlogKey ? 'the agent changed nothing for this backlog item' : '';
@@ -873,6 +887,23 @@ export class Runner extends EventEmitter {
     t.setupDone = command;
   }
 
+  /**
+   * The acceptance checklist of a todo, settled as work starts: the confirmed requirement card's acceptance
+   * points, else the "验收" section of the description. None of either: no checklist, nothing changes.
+   */
+  #checklist(t) {
+    const next = buildChecklist(t, this.store.data.requirements || []);
+    const same = (a, b) => JSON.stringify(a?.items || []) === JSON.stringify(b?.items || []);
+    if (!next) {
+      delete t.checklist;
+      delete t.proof;
+    } else if (!same(next, t.checklist)) {
+      t.checklist = { ...next, at: now() };
+      delete t.proof; // proof of other items proves nothing about these
+    }
+    return t.checklist || null;
+  }
+
   /** Follow-up prompts (fix rounds): a resumed Claude session remembers the task; other runtimes get it restated. */
   #withContext(t, agent, runtimeId, body) {
     const mem = memoryBlock(this.store.project(t.projectId));
@@ -893,7 +924,7 @@ export class Runner extends EventEmitter {
     // A resumed Claude session already remembers the conversation.
     if (t.sessionId && runtimeId === 'claude' && notes) {
       const mem = memoryBlock(this.store.project(t.projectId));
-      return [notes, mem ? `(Current project memory)\n${mem}` : '', kind === 'plan' ? 'Revise the plan accordingly. Do not change any files yet.' : 'Make these changes, then finish with a short summary of what you changed.'].filter(Boolean).join('\n\n');
+      return [notes, mem ? `(Current project memory)\n${mem}` : '', kind === 'plan' ? '' : checklistBlock(t.checklist, { reminder: true }), kind === 'plan' ? 'Revise the plan accordingly. Do not change any files yet.' : 'Make these changes, then finish with a short summary of what you changed.'].filter(Boolean).join('\n\n');
     }
     const who = agent ? `You are ${agent.name} on a small software team (${agent.role}).` : '';
     const task = t.event
@@ -913,6 +944,7 @@ export class Runner extends EventEmitter {
       if (t.plan && t.planApproved) parts.push(`Carry out this approved plan:\n${t.plan}`);
       // Only the lead spoke: do not call its words the person's.
       if (notes) parts.push(`${pending.every(fromLead) ? 'Instructions from your team\'s lead' : 'Notes from the person'}:\n${notes}`);
+      parts.push(checklistBlock(t.checklist));
       parts.push(
         'Do the work in the current directory. When you check your work by running or looking at something, save the proof (a screenshot, the test output, an API response) as files in .autodos/evidence/; the person sees them, and the folder is kept out of git. If the request leaves something open, pick a sensible default instead of stopping to ask. Only when a choice is genuinely the person\'s (it changes what they get and cannot be undone or guessed), stop and end your reply with a block ```ask\nquestion: <one question>\n- <option 1>\n- <option 2>\n``` and nothing after it. When finished, reply in the language the task is written in with: a short summary of what you changed, how you checked it, and any assumptions you made that the person may want to change.',
       );

@@ -13,6 +13,7 @@ import { parseConfig } from './autopilot.js';
 import { runtimes } from './runtimes.js';
 import { fromLead, fromCustomer } from './store.js';
 import { LEAD_NOTE } from './runner.js';
+import { parseAcceptance, buildChecklist, checklistBlock, parseProof, checkProof, hasText, missingProof, sendBackText } from './checklist.js';
 
 process.env.AUTODOS_ALLOW_LOCAL_CHANNELS = '1';
 let srv;
@@ -1505,5 +1506,372 @@ test("direct request: what the customer asked for in conversation says so, and o
     srv.chief.analyze = null;
     project.analyst = false;
     for (const t of mine()) if (!['done', 'closed'].includes(t.phase)) await waitFor(async () => (srv.runner.busy(t) ? false : ((await call('POST', `/todos/${t.number}/action`, { action: 'close' })), true)), 30000).catch(() => {});
+  }
+});
+
+test('checklist: acceptance points become numbered items; the card comes first, the description second, and nothing is made up', () => {
+  // The "验收" section of a task description, one item per bullet; the sections around it are not items.
+  const desc = '交付：\n- 写进指示\n\n验收：\n- 新任务的指示里能看到清单\n- 少一条证据的交付会被退回，\n  并指明缺的是哪条\n- npm test 全部通过\n\n约束：只合进 self/main';
+  assert.deepEqual(parseAcceptance(desc), [
+    { id: 'A1', text: '新任务的指示里能看到清单' },
+    { id: 'A2', text: '少一条证据的交付会被退回， 并指明缺的是哪条' },
+    { id: 'A3', text: 'npm test 全部通过' },
+  ]);
+  assert.deepEqual(parseAcceptance('Do it.\n\n## Acceptance criteria\n1. The page loads\n2) The count is right\n\nNotes: none').map((x) => x.text), ['The page loads', 'The count is right']);
+  assert.deepEqual(parseAcceptance('x\n验收: 打开开关后界面变暗; 刷新后还在').map((x) => `${x.id} ${x.text}`), ['A1 打开开关后界面变暗', 'A2 刷新后还在']);
+  assert.deepEqual(parseAcceptance('**Acceptance:**\nthe export has a header row\nthe file opens in Excel\n\nOut of scope: PDF').length, 2);
+  // No acceptance section: no items. A sentence that merely mentions the word is not a section.
+  assert.deepEqual(parseAcceptance('Fix the typo on the about page.'), []);
+  assert.deepEqual(parseAcceptance('验收通过后再合并。\n- 这不是验收项'), []);
+  assert.deepEqual(parseAcceptance('验收：\n\n约束：不推送'), []);
+  assert.deepEqual(parseAcceptance(''), []);
+
+  // Source: the card the customer confirmed wins over the description; without a card, the description; else none.
+  const reqs = [{ id: 'rq1', number: 7, acceptance: ['打开开关后界面变暗', '默认关闭'] }, { id: 'rq2', number: 8, acceptance: [] }];
+  const fromCard = buildChecklist({ requirementId: 'rq1', description: desc }, reqs);
+  assert.equal(fromCard.source, 'requirement');
+  assert.equal(fromCard.ref, 'R7');
+  assert.deepEqual(fromCard.items, [{ id: 'A1', text: '打开开关后界面变暗' }, { id: 'A2', text: '默认关闭' }]);
+  assert.equal(buildChecklist({ requirementId: 'rq2', description: desc }, reqs).source, 'description', 'a card without acceptance points falls back to the description');
+  assert.equal(buildChecklist({ description: desc }, reqs).items.length, 3);
+  assert.equal(buildChecklist({ description: 'Fix the typo.' }, reqs), null);
+  assert.equal(buildChecklist({ requirementId: 'rq2', description: '' }, reqs), null);
+
+  // What the agent is told names every item and the block to end with; no checklist, no text.
+  const block = checklistBlock(fromCard);
+  assert.match(block, /验收清单（来自客户确认的需求 R7）/);
+  assert.match(block, /^A1\. 打开开关后界面变暗$/m);
+  assert.match(block, /^A2\. 默认关闭$/m);
+  assert.match(block, /```checklist/);
+  assert.match(block, /没有界面的条目不需要截图/);
+  assert.equal(checklistBlock(null), '');
+  assert.match(checklistBlock({ source: 'description', items: [{ id: 'A1', text: 'The page loads' }] }), /Acceptance checklist \(from the acceptance section of this task\)[\s\S]*^A1\. The page loads$/m);
+});
+
+test('checklist: whether each item has evidence is decided by code, and the send-back names the items', () => {
+  const checklist = { source: 'description', items: [{ id: 'A1', text: '指示里能看到清单' }, { id: 'A2', text: '缺证据会被退回' }, { id: 'A3', text: '界面上逐条展示' }, { id: 'A4', text: 'npm test 全部通过' }] };
+  const reply = (entries) => `改好了。\n\n\`\`\`checklist\n${JSON.stringify(entries)}\n\`\`\``;
+  const parsed = parseProof(reply([
+    { id: 'A1', result: 'pass', evidence: 'ok 12 - prompt carries A1\n# pass 12' },
+    { id: 'a2', result: 'pass', evidence: '  ', files: [] }, // nothing in it
+    { id: 'A3', result: 'pass', evidence: '', files: ['drawer.png', 'gone.png'] },
+    { id: 'A4', result: 'fail', evidence: '# fail 2\nnot ok 40 - lead' },
+    { id: 'A9', result: 'pass', evidence: 'an item nobody asked for' },
+  ]));
+  assert.equal(parsed.message, '改好了。', 'the block is kept as structure, not left in the message');
+  const proof = checkProof(checklist, parsed, [{ name: 'drawer.png' }]);
+  assert.deepEqual(proof.items.map((x) => [x.id, x.ok, x.result]), [['A1', true, 'pass'], ['A2', false, 'pass'], ['A3', true, 'pass'], ['A4', true, 'fail']]);
+  assert.deepEqual(proof.items[2].files, ['drawer.png'], 'only files that were really saved count');
+  assert.deepEqual(proof.items[2].absent, ['gone.png']);
+  assert.deepEqual(proof.missing, ['A2']);
+  assert.deepEqual(proof.failed, ['A4']);
+  // A file that was named but never saved is no evidence; neither is a word standing where proof should be.
+  assert.deepEqual(checkProof(checklist, parseProof(reply([{ id: 'A3', files: ['gone.png'] }, { id: 'A1', evidence: '已完成' }, { id: 'A2', evidence: 'N/A' }, { id: 'A4', evidence: '见上' }])), []).missing, ['A1', 'A2', 'A3', 'A4']);
+  for (const word of ['', ' ', '-', 'n/a', 'done', 'see above', '同上', '已通过', '...']) assert.equal(hasText(word), false, `"${word}" is not evidence`);
+  assert.equal(hasText('HTTP/1.1 200 OK {"id":3}'), true);
+  // No block at all, or one that cannot be read: every item is missing.
+  assert.equal(parseProof('All done, tests pass.'), null);
+  const none = checkProof(checklist, null, []);
+  assert.deepEqual(none.missing, ['A1', 'A2', 'A3', 'A4']);
+  assert.equal(none.absent, true);
+  const broken = checkProof(checklist, parseProof('x\n```checklist\n[{"id": "A1", evidence: oops}]\n```'), []);
+  assert.equal(broken.unreadable, true);
+  assert.equal(broken.missing.length, 4);
+
+  const t = { number: 9, title: '验收清单', phase: 'review', checklist, proof, files: ['a.txt'], messages: [] };
+  assert.deepEqual(missingProof(t), ['A2']);
+  assert.deepEqual(missingProof({ ...t, proof: null }), ['A1', 'A2', 'A3', 'A4'], 'a delivery without proof proves nothing');
+  assert.deepEqual(missingProof({ title: 'x' }), [], 'no checklist: nothing to miss');
+  const back = sendBackText(t);
+  assert.match(back, /验收清单有 1 条缺证据（共 4 条）/);
+  assert.match(back, /^- A2\. 缺证据会被退回$/m);
+  assert.ok(!/A1\.|A3\.|A4\./.test(back), 'only the missing item is named');
+  assert.match(sendBackText({ ...t, proof: checkProof(checklist, parseProof(reply([{ id: 'A3', files: ['gone.png'] }])), []) }), /- A3\. 界面上逐条展示（写了文件 gone\.png，但 \.autodos\/evidence\/ 里没有）/);
+  assert.match(sendBackText({ ...t, proof: none }), /没有验收清单的自证块，4 条都缺证据/);
+  assert.match(sendBackText({ number: 1, title: 'Export', checklist: { items: [{ id: 'A1', text: 'The file opens' }] }, proof: null }), /no checklist block[\s\S]*- A1\. The file opens/);
+
+  // The lead cannot accept a delivery with an unproven item or one reported as not met, whatever it thinks.
+  const o = leadOptions(t, { checks: [] }, {});
+  assert.deepEqual(o.allowed, ['send_back', 'escalate']);
+  assert.ok(o.blocks.some((b) => /checklist item A2 has no evidence/.test(b)));
+  assert.ok(o.blocks.some((b) => /reports checklist item A4 as not met/.test(b)));
+  const full = { ...t, proof: checkProof(checklist, parseProof(reply(checklist.items.map((x) => ({ id: x.id, result: 'pass', evidence: `ok - ${x.id}` })))), []) };
+  assert.deepEqual(leadOptions(full, { checks: [] }, {}).allowed, ['approve', 'send_back', 'escalate']);
+  // With all evidence in, the lead reads the checklist item by item in its prompt.
+  const prompt = leadPrompt(full, { name: 'P' }, leadOptions(full, { checks: [] }, {}));
+  assert.match(prompt, /Acceptance checklist \(from the task's acceptance section\)/);
+  assert.match(prompt, /A2\. 缺证据会被退回\n   Engineer's result: pass\n   Evidence:\n   \| ok - A2/);
+  assert.ok(!/Acceptance checklist/.test(leadPrompt({ number: 1, title: 'x', phase: 'review', messages: [] }, { name: 'P' }, { allowed: ['approve'] })));
+});
+
+test('checklist: the agent sees it in its instructions, a delivery missing one proof is sent back by the lead with the item named, and a complete one lands', async () => {
+  const repo = mkRepo('repo-checklist');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  await call('PATCH', `/projects/${p.id}`, { checks: ['test -f a.txt'], lead: { decide: true } });
+  const orig = runtimes.demo.run;
+  const think = srv.lead.think;
+  const prompts = [];
+  let thought = 0;
+  srv.lead.think = function (...a) {
+    thought++;
+    return think.apply(this, a);
+  };
+  const thoughtAtReturn = [];
+  runtimes.demo.run = async (o) => {
+    if (o.kind !== 'build' || !/Checklist job/.test(o.title || o.prompt)) return orig(o);
+    prompts.push(o.prompt);
+    const first = prompts.length === 1;
+    if (!first) thoughtAtReturn.push(thought);
+    fs.writeFileSync(path.join(o.cwd, 'feature.txt'), `v${prompts.length}\n`);
+    fs.writeFileSync(path.join(o.cwd, '.autodos', 'evidence', 'api.json'), '{"ok":true}');
+    const proof = [
+      { id: 'A1', result: 'pass', evidence: '$ cat feature.txt\nv1' },
+      { id: 'A2', result: 'pass', evidence: first ? '' : '$ curl -s localhost/api/x\n{"ok":true}', files: first ? [] : ['api.json'] },
+    ];
+    return { text: `Wrote the feature.\n\n\`\`\`checklist\n${JSON.stringify(proof)}\n\`\`\``, sessionId: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 }, simulated: true };
+  };
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Checklist job', description: 'Add the feature file.\n\n验收：\n- feature.txt 存在\n- 接口返回 ok\n\n约束：不推送', projectId: p.id, start: true });
+    // Sent back by code, with the item named, before any model looked at the change.
+    const back = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return x.messages.some((m) => m.lead && /A2/.test(m.text)) && x;
+    }, 30000);
+    assert.match(prompts[0], /验收清单（来自任务描述的“验收”段）/);
+    assert.match(prompts[0], /^A1\. feature\.txt 存在$/m);
+    assert.match(prompts[0], /^A2\. 接口返回 ok$/m);
+    assert.match(prompts[0], /```checklist/);
+    const note = back.messages.find((m) => m.lead && /A2/.test(m.text));
+    assert.match(note.text, /验收清单有 1 条缺证据（共 2 条）/);
+    assert.match(note.text, /^- A2\. 接口返回 ok$/m);
+    assert.ok(!/A1\./.test(note.text), 'the proven item is not sent back');
+    assert.ok(back.messages.some((m) => m.kind === 'checklist' && m.error && /1\/2 items have evidence; checklist item A2 has no evidence/.test(m.text)));
+    assert.ok(back.messages.some((m) => m.kind === 'lead' && /The lead sent it back: checklist item A2 has no evidence/.test(m.text)));
+    assert.ok(!back.messages.some((m) => m.role === 'agent' && /```checklist/.test(m.text)), 'the block is stored as structure');
+    assert.ok(!fs.existsSync(path.join(repo, 'feature.txt')), 'nothing merged on an unproven delivery');
+
+    // The second delivery proves both: only now does the lead judge the content, and it lands.
+    await waitFor(async () => (await phaseOf(t.number)) === 'done', 40000);
+    assert.equal(prompts.length, 2);
+    assert.deepEqual(thoughtAtReturn, [0], 'the model was not asked about the incomplete delivery');
+    assert.equal(thought, 1, 'the content review ran once, on the complete delivery');
+    assert.match(prompts[1], /A2/);
+    assert.match(prompts[1], /```checklist/, 'the send-back turn is told the format again');
+    const done = await todoOf(t.number);
+    assert.deepEqual(done.checklist.items, [{ id: 'A1', text: 'feature.txt 存在' }, { id: 'A2', text: '接口返回 ok' }]);
+    assert.equal(done.checklist.source, 'description');
+    assert.deepEqual(done.proof.missing, []);
+    assert.deepEqual(done.proof.items.map((x) => [x.id, x.ok, x.files]), [['A1', true, []], ['A2', true, ['api.json']]]);
+    assert.match(done.proof.items[1].evidence, /\{"ok":true\}/);
+    assert.deepEqual(done.proofReturns.map((x) => x.missing), [['A2']]);
+    assert.ok(done.evidence.some((e) => e.name === 'api.json'));
+    assert.ok(fs.existsSync(path.join(repo, 'feature.txt')));
+    const log = srv.store.project(p.id).leadLog.filter((x) => x.todo === t.number).map((x) => x.decision);
+    assert.deepEqual(log, ['send_back', 'approve']);
+
+    // A task without acceptance points gets no checklist: its instructions and its flow are what they were.
+    prompts.length = 0;
+    const { body: u } = await call('POST', '/todos', { title: 'Checklist job plain', description: 'Just add the file.', projectId: p.id, start: true });
+    await waitFor(async () => (await phaseOf(u.number)) === 'done', 40000);
+    const plain = await todoOf(u.number);
+    assert.equal(prompts.length, 1);
+    assert.ok(!/```checklist|验收清单|Acceptance checklist/i.test(prompts[0]));
+    assert.equal(plain.checklist, undefined);
+    assert.equal(plain.proof, undefined);
+    assert.ok(!plain.messages.some((m) => m.kind === 'checklist'));
+    assert.ok(!plain.messages.some((m) => /The lead sent it back/.test(m.text)));
+  } finally {
+    runtimes.demo.run = orig;
+    srv.lead.think = think;
+  }
+});
+
+test('checklist: without a lead an unproven delivery never lands by itself, and a todo from a confirmed card carries the card\'s points', async () => {
+  const repo = mkRepo('repo-checklist2');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  await call('PATCH', `/projects/${p.id}`, { checks: ['test -f a.txt'], autopilot: { accept: true } });
+  const orig = runtimes.demo.run;
+  const prompts = [];
+  runtimes.demo.run = async (o) => {
+    if (o.kind !== 'build' || !/Card job/.test(o.title || o.prompt)) return orig(o);
+    prompts.push(o.prompt);
+    fs.writeFileSync(path.join(o.cwd, 'card.txt'), 'x\n');
+    return { text: 'Done, everything works.', sessionId: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 }, simulated: true };
+  };
+  srv.store.data.requirements ||= [];
+  srv.store.data.requirements.push({ id: 'rq-checklist', number: 990, projectId: p.id, title: '暗色模式', acceptance: ['打开开关后界面变暗', '默认关闭'], status: 'building', todoIds: [], updatedAt: new Date().toISOString() });
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Card job', description: '做开关。\n验收: 描述里的另一条', projectId: p.id });
+    srv.store.data.todos.find((x) => x.id === t.id).requirementId = 'rq-checklist';
+    await call('POST', `/todos/${t.number}/action`, { action: 'start' });
+    const x = await waitFor(async () => {
+      const y = await todoOf(t.number);
+      return y.phase === 'review' && y;
+    }, 30000);
+    assert.match(prompts[0], /验收清单（来自客户确认的需求 R990）/);
+    assert.match(prompts[0], /^A1\. 打开开关后界面变暗$/m);
+    assert.ok(!/A\d\. 描述里的另一条/.test(prompts[0]), 'the confirmed card comes before the description');
+    assert.equal(x.checklist.source, 'requirement');
+    assert.deepEqual(x.proof.missing, ['A1', 'A2']);
+    assert.match(x.gateReason, /checklist items A1, A2 have no evidence/);
+    assert.ok(x.messages.some((m) => m.kind === 'autopilot' && /Left at Review for you: checklist items A1, A2 have no evidence/.test(m.text)));
+    assert.ok(!fs.existsSync(path.join(repo, 'card.txt')));
+    await call('POST', `/todos/${t.number}/action`, { action: 'close' });
+  } finally {
+    runtimes.demo.run = orig;
+    srv.store.data.requirements = srv.store.data.requirements.filter((r) => r.id !== 'rq-checklist');
+  }
+});
+
+// ---------- schedules: only a sentence that sets one becomes a rule ----------
+import { scheduleCandidate, heuristicIntent, parseIntent, parseClock, intentLine } from './intent.js';
+
+// The message of 11-11, word for word: a long request whose item G mentions "每天自动生成运行复盘". It was filed as a daily rule.
+const FIX_LIST_1111 =
+  '请处理 Autodos 自己的问题（项目：Autodos）。完整复盘在知识文件 CASE-artist.md 的「仍未解决」A–G。按 A 到 G 建任务，每项一个小而集中的改动，A（订阅额度上限：主管不打扰客户、排队等重置并显示恢复时间、按剩余额度调度）最优先，其次 B、C、D、E、F，最后 G（每天自动生成运行复盘，并把能修的问题建成 Autodos 项目的任务）。改动只合进 self/main，不推送，不重启正在运行的服务。';
+
+test('schedule guard: lists, several lines or sentences and long text never reach the model', () => {
+  assert.equal(scheduleCandidate(FIX_LIST_1111), false, 'the 11-11 A–G list');
+  assert.equal(scheduleCandidate('每天 9 点跑一次检查'), true);
+  assert.equal(scheduleCandidate('每天 9 点跑一次检查。'), true, 'a closing full stop is still one sentence');
+  assert.equal(scheduleCandidate('Run the dependency check every day at 9am'), true);
+  assert.equal(scheduleCandidate('A. 额度上限时排队\nG. 每天自动生成运行复盘'), false, 'several lines');
+  assert.equal(scheduleCandidate('- 每天自动生成运行复盘'), false, 'a list item');
+  assert.equal(scheduleCandidate('G. 每天自动生成运行复盘'), false, 'a lettered item');
+  assert.equal(scheduleCandidate('3、每天自动生成运行复盘'), false, 'a numbered item');
+  assert.equal(scheduleCandidate('修一下登录。每天都有人反馈'), false, 'two sentences');
+  assert.equal(scheduleCandidate('Fix the login page. People complain every day'), false, 'two sentences');
+  assert.equal(scheduleCandidate('做一个运行复盘功能，要能统计失败原因，按项目分组，每天自动生成，发到对话里'), false, 'a run of clauses');
+  assert.equal(scheduleCandidate('每天' + '检查'.repeat(30)), false, 'clearly longer than one sentence');
+  assert.equal(scheduleCandidate('加一个设置页'), false, 'no time word: nothing to judge');
+});
+
+test('schedule intent: reading the model answer, and the strict stand-in when there is no model', () => {
+  const yes = { schedule: 'yes', complete: true, cron: '0 9 * * *', timeText: '每天 9 点', action: '跑一次检查' };
+  const i = parseIntent(JSON.stringify(yes), '每天 9 点跑一次检查');
+  assert.deepEqual(i, { when: { cron: '0 9 * * *' }, timeText: '每天 9 点', action: '跑一次检查', sure: true });
+  assert.equal(intentLine(i, true), '我将设成每天 9 点跑一次检查。');
+  assert.equal(parseIntent(JSON.stringify({ ...yes, schedule: 'unsure' }), 'x'), null, 'unsure is a normal requirement');
+  assert.equal(parseIntent(JSON.stringify({ ...yes, schedule: 'no' }), 'x'), null);
+  assert.equal(parseIntent('I think it is a schedule', 'x'), null, 'no JSON');
+  assert.equal(parseIntent('{"schedule": "yes", ', 'x'), null, 'broken JSON');
+  assert.equal(parseIntent(JSON.stringify({ ...yes, action: '' }), '每天 9 点'), null, 'nothing to do: not a rule');
+  assert.equal(parseIntent(JSON.stringify({ ...yes, complete: false }), 'x').sure, false, 'the model guessed something: ask first');
+  const bad = parseIntent(JSON.stringify({ ...yes, cron: 'nine oclock' }), '每天 9 点跑一次检查');
+  assert.deepEqual([bad.when, bad.sure], [{ every: 1440 }, false], 'an unusable time is never built without a yes');
+  assert.equal(parseIntent(JSON.stringify({ ...yes, cron: '', everyMinutes: 60, timeText: '每小时' }), '每小时跑一次检查').when.every, 60);
+
+  assert.deepEqual(parseClock('每天下午 3 点半发日报'), { h: 15, m: 30, match: '下午 3 点半' });
+  assert.deepEqual([parseClock('every day at 9:30pm').h, parseClock('every day at 9:30pm').m], [21, 30]);
+  const h = heuristicIntent('每天 9 点跑一次检查');
+  assert.deepEqual(h, { when: { cron: '0 9 * * *' }, timeText: '每天 9 点', action: '跑一次检查', sure: true });
+  assert.deepEqual(heuristicIntent('Run the dependency check every day at 9am').when, { cron: '0 9 * * *' });
+  assert.equal(heuristicIntent('每周 9 点发周报').sure, false, 'no weekday given: confirm first');
+  assert.deepEqual([heuristicIntent('每周五 18 点发周报').when.cron, heuristicIntent('每周五 18 点发周报').sure], ['0 18 * * 5', true]);
+  assert.equal(heuristicIntent('首页加一个每天活跃用户数的图表'), null, 'a time word inside a description');
+  assert.equal(heuristicIntent('自动生成每天的运行复盘'), null);
+  assert.equal(heuristicIntent('每天'), null, 'nothing to do');
+});
+
+test('schedules: the 11-11 list is a normal request; "每天 9 点跑一次检查" is explained, then made; unsure or failing means no rule', async () => {
+  const d = srv.store.data;
+  const judged = [];
+  let answer;
+  srv.chief.judgeSchedule = async (prompt, text) => {
+    judged.push(text);
+    if (answer instanceof Error) throw answer;
+    return typeof answer === 'string' ? answer : JSON.stringify(answer);
+  };
+  // What the board looked like each time the lead spoke: proves the sentence comes before the rule.
+  const seen = [];
+  const listen = (m) => seen.push({ text: m.text, topicId: m.topicId, rules: d.rules.length });
+  srv.chief.listeners.push(listen);
+  const topic = async () => (await call('POST', '/topics', {})).body;
+  const chiefSaid = (tp) => d.chief.filter((m) => m.topicId === tp.id && m.role === 'chief');
+  const say = async (tp, text) => {
+    const n = chiefSaid(tp).length;
+    await call('POST', '/chief', { text, topicId: tp.id });
+    await waitFor(() => chiefSaid(tp).length > n && !srv.chief.busy);
+  };
+  const filedIn = (tp) => d.todos.filter((t) => t.topicId === tp.id);
+  try {
+    // A1: the long A–G list. The guard stops it: the model is not even asked, no rule, todos through the normal split.
+    let tp = await topic();
+    let rules = d.rules.length;
+    answer = { schedule: 'yes', complete: true, cron: '0 9 * * *', timeText: '每天', action: '自动生成运行复盘' }; // even a model that would say yes
+    await say(tp, FIX_LIST_1111);
+    assert.equal(judged.length, 0, 'the model is not asked about a long request');
+    assert.equal(d.rules.length, rules, 'no rule');
+    assert.ok(filedIn(tp).length >= 1, 'filed as normal work');
+    assert.ok(filedIn(tp).every((t) => !t.scheduleId && !t.ruleId && !t.labels.includes('scheduled')), 'none of it is scheduled work');
+    assert.ok(!chiefSaid(tp).some((m) => /我将设成|已建好规则|运行一次/.test(m.text)), 'nothing is said about a schedule');
+    assert.match(chiefSaid(tp).pop().text, /收到/);
+    console.log(`[A1] 11-11 清单 → 规则新增 ${d.rules.length - rules} 条，模型调用 ${judged.length} 次，普通任务 ${filedIn(tp).length} 个；主管回复：${chiefSaid(tp).pop().text.split('\n')[0]}`);
+
+    // A2: one clear sentence. One line saying what it will be, then the rule, with no wait for a reply.
+    tp = await topic();
+    rules = d.rules.length;
+    answer = { schedule: 'yes', complete: true, cron: '0 9 * * *', timeText: '每天 9 点', action: '跑一次检查' };
+    await say(tp, '每天 9 点跑一次检查');
+    await waitFor(() => chiefSaid(tp).length >= 2);
+    assert.deepEqual(judged, ['每天 9 点跑一次检查']);
+    const [first, second] = chiefSaid(tp);
+    assert.equal(first.text, '我将设成每天 9 点跑一次检查。');
+    assert.match(second.text, /^已建好规则：每天 9 点“跑一次检查”/);
+    const mine = seen.filter((x) => x.topicId === tp.id);
+    assert.deepEqual(mine.map((x) => x.rules - rules), [0, 1], 'the sentence is said while the rule does not exist yet');
+    const rule = d.rules[d.rules.length - 1];
+    assert.deepEqual([rule.when, rule.title, rule.enabled, rule.id], [{ cron: '0 9 * * *' }, '跑一次检查', true, second.ruleId]);
+    assert.equal(new Date(rule.nextAt).getHours(), 9, 'it waits for 9 o\'clock');
+    assert.equal(filedIn(tp).length, 0, 'a clock time does not run at once');
+    console.log(`[A2] ① ${first.text} (此时规则新增 ${mine[0].rules - rules}) ② ${second.text} (此时规则新增 ${mine[1].rules - rules}) rule.when=${JSON.stringify(rule.when)}`);
+
+    // The model is unsure, answers nonsense, or fails: each time a normal request, never a rule.
+    for (const [label, a] of [['unsure', { schedule: 'unsure', complete: false, cron: '0 9 * * *', action: '跑一次检查' }], ['unreadable', '也许是定时吧'], ['failing', new Error('runtime down')]]) {
+      tp = await topic();
+      rules = d.rules.length;
+      const asked = judged.length;
+      answer = a;
+      await say(tp, '每天 9 点跑一次检查');
+      assert.equal(judged.length, asked + 1, `${label}: the model was asked`);
+      assert.equal(d.rules.length, rules, `${label}: no rule`);
+      assert.equal(filedIn(tp).length, 1, `${label}: filed as a normal todo`);
+      assert.ok(!filedIn(tp)[0].scheduleId && !chiefSaid(tp).some((m) => /我将设成/.test(m.text)), label);
+      console.log(`[fallback] 模型${label} → 规则新增 ${d.rules.length - rules} 条，普通任务 #${filedIn(tp)[0].number}`);
+    }
+
+    // Looks like a schedule but something was guessed: the sentence, then nothing until the customer says yes.
+    tp = await topic();
+    rules = d.rules.length;
+    answer = { schedule: 'yes', complete: false, cron: '0 9 * * 1', timeText: '每周一 9 点', action: '发周报' };
+    await say(tp, '每周发一下周报');
+    assert.match(chiefSaid(tp).pop().text, /^我将设成每周一 9 点发周报。.*回复“确认”/);
+    assert.equal(d.rules.length, rules, 'not made before a yes');
+    // A yes that does not come from the customer (an agent over MCP) makes nothing; the rule keeps waiting.
+    const n = chiefSaid(tp).length;
+    await call('POST', '/chief', { text: '确认', topicId: tp.id, via: 'mcp' });
+    await waitFor(() => chiefSaid(tp).length > n && !srv.chief.busy);
+    assert.equal(d.rules.length, rules, 'an agent cannot confirm a schedule for the customer');
+    assert.match(chiefSaid(tp).pop().text, /定时规则要由负责人确认/);
+    assert.ok(d.topics.find((x) => x.id === tp.id).pendingRule, 'still waiting for the customer');
+    await say(tp, '确认');
+    assert.equal(d.rules.length, rules + 1, 'made after the yes');
+    assert.deepEqual(d.rules[d.rules.length - 1].when, { cron: '0 9 * * 1' });
+    assert.ok(!d.topics.find((x) => x.id === tp.id).pendingRule);
+
+    // No yes: the next message is handled on its own and the schedule is forgotten.
+    tp = await topic();
+    rules = d.rules.length;
+    await say(tp, '每周发一下周报');
+    answer = { schedule: 'no' };
+    await say(tp, 'Add a settings page');
+    assert.equal(d.rules.length, rules);
+    assert.ok(!d.topics.find((x) => x.id === tp.id).pendingRule, 'no longer waiting');
+    assert.equal(filedIn(tp).length, 1);
+    await say(tp, '确认');
+    assert.equal(d.rules.length, rules, 'a later yes is not about the schedule any more');
+  } finally {
+    srv.chief.judgeSchedule = null;
+    srv.chief.listeners.splice(srv.chief.listeners.indexOf(listen), 1);
   }
 });
