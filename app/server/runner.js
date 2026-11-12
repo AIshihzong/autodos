@@ -6,7 +6,8 @@ import { id, now } from './store.js';
 import { runtimes, resolveRuntime, detectRuntimes } from './runtimes.js';
 import { prepareEvidence, collectEvidence } from './evidence.js';
 import { buildChecklist, checklistBlock, parseProof, checkProof, missingProof, missingLine } from './checklist.js';
-import { runCheck, runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock, changedFiles, autoFixable, protectedHits, REVIEW_LIMIT } from './quality.js';
+import { runCheck, runChecks, fixPrompt, reviewPrompt, parseReview, reviewFixPrompt, memoryBlock, changedFiles, autoFixable, protectedHits, failedChecks, brokenChecks, toolKey, REVIEW_LIMIT } from './quality.js';
+import { newTodo } from './chief.js';
 import { ensureWorktree, commitAll, landBranch, removeWorktree, diffStat, diffText, diffFiles, diffTruncated, baseOf, baseRef, branchName, isGitRepo, git } from './git.js';
 
 export const PHASES = ['todo', 'queued', 'planning', 'confirm', 'building', 'asking', 'review', 'merging', 'shipping', 'done', 'failed', 'closed'];
@@ -292,8 +293,13 @@ export class Runner extends EventEmitter {
         this.store.changed();
         const results = await runChecks(t.worktree, commands, {});
         t.stage = null;
-        t.checks = { results, passed: results.every((r) => r.ok), fixes: 0, at: now(), onBase: baseSha };
-        if (!t.checks.passed) return this.#mergeBack(t, `Checks fail on top of the latest ${base}: ${results.filter((r) => !r.ok).map((r) => r.command).join(', ')}`, { failed: results, base });
+        // Whoever accepted this knew about a check tool that was already broken; one that breaks only now is news.
+        const knownBroken = new Set((t.checks?.broken || []).map((b) => b.command));
+        const failed = failedChecks(results);
+        t.checks = { results, passed: !failed.length, fixes: 0, at: now(), onBase: baseSha, ...this.#toolBroke(t, project, results) };
+        if (failed.length) return this.#mergeBack(t, `Checks fail on top of the latest ${base}: ${failed.map((r) => r.command).join(', ')}`, { failed: results, base });
+        const news = brokenChecks(results).filter((r) => !knownBroken.has(r.command));
+        if (news.length) return this.#mergeBack(t, `The check tool broke while checking on top of the latest ${base} (${news.map((r) => `${r.command}: ${r.why}`).join('; ')}), so nothing vouches for the combined code. This is not counted against the task`, { toolBroke: true });
       }
       if (!stillQueued()) return;
       // 3. Land it: a fast clean merge of exactly what was checked. Nothing else may move the base meanwhile.
@@ -341,7 +347,7 @@ export class Runner extends EventEmitter {
     this.store.changed();
   }
 
-  #mergeBack(t, reason, { conflict = false, base = '', failed = null } = {}) {
+  #mergeBack(t, reason, { conflict = false, base = '', failed = null, toolBroke = false } = {}) {
     t.stage = null;
     const s = this.store.data.settings;
     const project = this.store.project(t.projectId);
@@ -364,7 +370,7 @@ export class Runner extends EventEmitter {
       this.pump();
     } else {
       t.gateReason = reason;
-      this.addMessage(t, 'system', `${reason}. Back to Review; fix it or reply with instructions, then click Done again.`, { error: true });
+      this.addMessage(t, 'system', toolBroke ? `${reason}. Back to Review: Done again lands it as it is.` : `${reason}. Back to Review; fix it or reply with instructions, then click Done again.`, toolBroke ? { kind: 'checks' } : { error: true });
       this.setPhase(t, 'review');
     }
     this.store.changed();
@@ -549,6 +555,8 @@ export class Runner extends EventEmitter {
     const commands = (project.checks || []).filter(Boolean);
     if (!commands.length || s.verify === false) return 'this project has no checks to vouch for the change';
     if (!t.checks?.passed) return 'its checks are failing';
+    // The tool broke, which says nothing against the work, and nothing for it either: someone looks before it lands.
+    if (t.checks.broken?.length) return `the check tool itself broke (${t.checks.broken.map((b) => b.command).join(', ')}), so nothing vouches for the change`;
     if (ap.review !== false) {
       if (!t.review) return 'the AI review did not run';
       const open = t.review.findings.filter((f) => f.severity !== 'low').length;
@@ -774,9 +782,10 @@ export class Runner extends EventEmitter {
     const verify = async (maxFixes) => {
       stage('verifying');
       let results = await runChecks(cwd, commands, { signal: ctrl.signal });
-      t.checkLog = [...(t.checkLog || []), { at: now(), firstTry: results.every((r) => r.ok) }].slice(-50);
+      // A check whose tool broke says nothing about the work: it is no failed first try and starts no fix round.
+      if (results.some((r) => !r.broken)) t.checkLog = [...(t.checkLog || []), { at: now(), firstTry: !failedChecks(results).length }].slice(-50);
       let fixes = 0;
-      while (results.some((r) => !r.ok) && fixes < maxFixes) {
+      while (failedChecks(results).length && fixes < maxFixes) {
         fixes++;
         stage('fixing');
         const res = await this.#agentTurn(t, { agent, runtimeId, kind: 'build', prompt: this.#withContext(t, agent, runtimeId, fixPrompt(results)), cwd, ctrl });
@@ -784,14 +793,17 @@ export class Runner extends EventEmitter {
         stage('verifying');
         results = await runChecks(cwd, commands, { signal: ctrl.signal });
       }
-      const passed = results.every((r) => r.ok);
-      t.checks = { results, passed, fixes, at: now() };
-      this.addMessage(
-        t,
-        'system',
-        passed ? `Checks passed (${results.length}/${results.length})${fixes ? ` after ${fixes} fix round${fixes > 1 ? 's' : ''}` : ''}.` : `Checks still failing after ${fixes} fix round${fixes === 1 ? '' : 's'}: ${results.filter((r) => !r.ok).map((r) => r.command).join(', ')}.`,
-        { kind: 'checks', error: !passed },
-      );
+      const failed = failedChecks(results);
+      const ran = results.filter((r) => !r.broken).length;
+      const passed = !failed.length;
+      t.checks = { results, passed, fixes, at: now(), ...this.#toolBroke(t, project, results) };
+      if (ran || !results.length)
+        this.addMessage(
+          t,
+          'system',
+          passed ? `Checks passed (${ran}/${ran})${fixes ? ` after ${fixes} fix round${fixes > 1 ? 's' : ''}` : ''}.` : `Checks still failing after ${fixes} fix round${fixes === 1 ? '' : 's'}: ${failed.map((r) => r.command).join(', ')}.`,
+          { kind: 'checks', error: !passed },
+        );
     };
 
     if (s.verify !== false && commands.length) await verify(Math.max(0, Number(s.verifyAttempts) || 0));
@@ -838,6 +850,45 @@ export class Runner extends EventEmitter {
       }
     }
     t.stage = null;
+  }
+
+  /**
+   * A check tool that broke (could not start, was killed, timed out, crashed by itself) is not the task's failure:
+   * the task goes on, and repairing the tool becomes a todo of its own in the project the check belongs to.
+   * One open todo per project + command + kind of breakage; the same breakage again only adds a line to it.
+   */
+  #toolBroke(t, project, results) {
+    const broke = brokenChecks(results);
+    if (!broke.length) return {};
+    const out = [];
+    for (const r of broke) {
+      const key = toolKey(project?.id, r);
+      const tail = String(r.output || '').slice(-1500);
+      let fix = this.store.data.todos.find((x) => x.toolKey === key && !['done', 'closed'].includes(x.phase));
+      if (fix) {
+        fix.toolSeen = (fix.toolSeen || 1) + 1;
+        if (fix.id !== t.id) this.addMessage(fix, 'system', `Broke again while checking #${t.number} (${fix.toolSeen} times so far): ${r.why}.`, { kind: 'tool' });
+      } else {
+        fix = newTodo(this.store, {
+          title: `Repair the check tool: ${r.command}`.slice(0, 120),
+          description: [
+            `The project check \`${r.command}\` broke by itself while checking #${t.number} “${t.title}”: ${r.why}. That says nothing about #${t.number}'s change, so it was not counted against it.`,
+            `Find out why the check cannot run to a result on this machine and repair the check (or its setup), so that it either passes or reports a real failure. Do not weaken what it checks.`,
+            tail ? `Its last output:\n${tail}` : 'It printed nothing.',
+            `Acceptance:\n- \`${r.command}\` runs to its end in a fresh worktree of this project and reports a result`,
+          ].join('\n\n'),
+          labels: ['tooling'],
+          projectId: project?.id || null,
+          agentId: t.agentId,
+        });
+        fix.toolKey = key;
+        fix.toolSeen = 1;
+        fix.toolFor = t.number;
+      }
+      out.push({ command: r.command, why: r.why, todo: fix.number });
+      this.addMessage(t, 'system', `The check tool itself broke, which is not this task's failure: \`${r.command}\` — ${r.why}. Not counted against the task, and no fix round was spent on it.${fix.id === t.id ? '' : ` Repairing the tool is #${fix.number}.`}`, { kind: 'checks', tool: fix.number });
+    }
+    return { broken: out };
   }
 
   async #workdir(t, ctrl) {

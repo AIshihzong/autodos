@@ -11,6 +11,7 @@ import { isConfirm, isDrop, requirementText } from './requirements.js';
 import { leadOptions, leadPrompt, parseLead, ownerHits } from './lead.js';
 import { parseConfig } from './autopilot.js';
 import { runtimes } from './runtimes.js';
+import { classifyCheck, toolKey } from './quality.js';
 import { parseAcceptance, buildChecklist, checklistBlock, parseProof, checkProof, hasText, missingProof, sendBackText } from './checklist.js';
 
 process.env.AUTODOS_ALLOW_LOCAL_CHANNELS = '1';
@@ -1557,4 +1558,125 @@ test('checklist: without a lead an unproven delivery never lands by itself, and 
     runtimes.demo.run = orig;
     srv.store.data.requirements = srv.store.data.requirements.filter((r) => r.id !== 'rq-checklist');
   }
+});
+
+test('checks: a tool that broke is told apart from a check that says no', () => {
+  const r = (over) => ({ command: 'npm test', ok: false, code: 1, timedOut: false, output: '', ...over });
+  // It ran to its end and said no: the work's failure.
+  assert.equal(classifyCheck(r({ output: '# tests 3\n# pass 2\n# fail 1' })), null);
+  assert.equal(classifyCheck(r({ output: "FAIL: expected 2" })), null);
+  assert.equal(classifyCheck(r({ output: 'src/a.ts(3,1): error TS2304: Cannot find name x', code: 2 })), null);
+  assert.equal(classifyCheck(r({ output: '' })), null, 'the plain exit 1 of test -f / grep -q is a no');
+  assert.equal(classifyCheck(r({ output: 'AssertionError [ERR_ASSERTION]: boom\n    at x (node:internal/a)\nNode.js v22.0.0\n# fail 1' })), null, 'a failing test prints stacks too');
+  assert.equal(classifyCheck({ ok: true, code: 0 }), null);
+  // It never got to a result: the tool's failure.
+  assert.match(classifyCheck(r({ code: -1, spawnError: 'ENOENT', output: 'spawn /bin/sh ENOENT' })).why, /could not be started/);
+  assert.match(classifyCheck(r({ timedOut: true, code: null })).why, /timed out/);
+  assert.match(classifyCheck(r({ code: null, signal: 'SIGKILL' })).why, /killed by SIGKILL/);
+  assert.match(classifyCheck(r({ code: 127, output: 'sh: ./check.sh: No such file or directory' })).why, /exit 127/);
+  assert.match(classifyCheck(r({ code: 126 })).why, /exit 126/);
+  assert.match(classifyCheck(r({ code: 139 })).why, /signal 11/);
+  assert.match(classifyCheck(r({ output: "node:internal/modules/cjs/loader:1228\n  throw err;\nError: Cannot find module 'playwright'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1225:15)\nNode.js v22.3.0" })).why, /crashed by itself/);
+  assert.match(classifyCheck(r({ output: 'Traceback (most recent call last):\n  File "check.py", line 1\nModuleNotFoundError: No module named yaml' })).why, /crashed by itself/);
+  assert.match(classifyCheck(r({ output: 'dyld[4242]: Library not loaded: @rpath/libvips.dylib', code: 1 })).why, /crashed by itself/);
+  assert.match(classifyCheck(r({ code: 3, output: 'something odd' })).why, /without reporting a result/, 'in doubt it is the tool');
+  // One key per project + command + kind of breakage.
+  assert.notEqual(toolKey('pr_1', { command: 'a', feature: 'timeout' }), toolKey('pr_2', { command: 'a', feature: 'timeout' }));
+  assert.notEqual(toolKey('pr_1', { command: 'a', feature: 'timeout' }), toolKey('pr_1', { command: 'a', feature: 'exit 127' }));
+});
+
+test('checks: a check script that crashes is not the task\'s failure: no fix round, no rework, and one todo to repair the tool', async () => {
+  const repo = mkRepo('repo-tool', { 'a.txt': 'a\n', 'check.js': "require('./not-installed-on-this-mac');\n" });
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  // The check script falls over by itself (a module this machine lacks), whatever the change is.
+  await call('PATCH', `/projects/${p.id}`, { checks: ['node check.js', 'test -f a.txt'] });
+  const before = srv.store.data.todos.length;
+  const t = await runTodo(p.id, 'Business change', { 'biz.txt': 'biz\n' });
+  const done = await waitFor(async () => {
+    const x = await todoOf(t.number);
+    return x.phase === 'review' && x;
+  }, 30000);
+  // The business task: not failed, nothing counted against it, not sent to fix what it did not break.
+  assert.equal(done.error, null);
+  assert.equal(done.checks.passed, true, 'the check that could run passed, and the broken tool is not a failure');
+  assert.equal(done.checks.fixes, 0, 'no fix round');
+  assert.ok(!done.messages.some((m) => m.kind === 'fix'));
+  assert.equal(srv.store.data.runs.filter((r) => r.todoId === t.id && r.kind === 'build').length, 1, 'one build turn: no rework');
+  assert.deepEqual(done.checkLog.map((c) => c.firstTry), [true], 'not logged as a failed first try');
+  assert.equal(done.checks.results[0].broken, true);
+  assert.equal(done.checks.results[1].ok, true);
+  assert.ok(done.messages.some((m) => m.kind === 'checks' && /check tool itself broke, which is not this task's failure: `node check\.js`/.test(m.text)));
+  assert.ok(done.messages.some((m) => /Checks passed \(1\/1\)/.test(m.text)));
+  // A new todo to repair the tool, in the project the check belongs to, waiting to be scheduled.
+  const fixes = () => srv.store.data.todos.filter((x) => x.toolKey && x.projectId === p.id);
+  assert.equal(fixes().length, 1);
+  assert.equal(srv.store.data.todos.length, before + 2);
+  const fix = fixes()[0];
+  assert.equal(done.checks.broken[0].todo, fix.number);
+  assert.match(fix.title, /Repair the check tool: node check\.js/);
+  assert.match(fix.description, /Cannot find module/);
+  assert.equal(fix.phase, 'todo', 'filed, not started');
+  assert.equal(fix.toolFor, t.number);
+  // The lead is told it is the tool, and is not blocked from accepting.
+  const opts = leadOptions(done, srv.store.project(p.id), srv.store.data.settings);
+  assert.ok(opts.allowed.includes('approve'));
+  assert.match(leadPrompt(done, srv.store.project(p.id), opts), /check tool itself broke[\s\S]*node check\.js[\s\S]*not the engineer's failure/);
+  // The same breakage on another task: a line on the open todo, not a second one.
+  const u = await runTodo(p.id, 'Another change', { 'other.txt': 'o\n' });
+  await waitFor(async () => (await phaseOf(u.number)) === 'review', 30000);
+  assert.equal(fixes().length, 1, 'no duplicate');
+  assert.equal(fix.toolSeen, 2);
+  assert.ok(fix.messages.some((m) => m.kind === 'tool' && new RegExp(`Broke again while checking #${u.number}`).test(m.text)));
+  // Accepting lands it: the broken tool does not hold the merge queue either.
+  assert.equal((await call('POST', `/todos/${t.number}/action`, { action: 'done' })).status, 200);
+  await waitFor(async () => (await phaseOf(t.number)) === 'done', 30000);
+  assert.ok(fs.existsSync(path.join(repo, 'biz.txt')));
+  assert.equal(fixes().length, 1);
+  // A check that really says no still counts, next to a broken one.
+  await call('PATCH', `/projects/${p.id}`, { checks: ['node check.js', 'test -f never.txt'], autopilot: { accept: true } });
+  const v = await runTodo(p.id, 'Really failing', { 'v.txt': 'v\n' });
+  const bad = await waitFor(async () => {
+    const x = await todoOf(v.number);
+    return x.phase === 'review' && x;
+  }, 60000);
+  assert.equal(bad.checks.passed, false);
+  assert.ok(bad.checks.fixes >= 1);
+  assert.match(bad.gateReason, /checks are failing/);
+  // Unattended, a change no check could vouch for waits for someone instead of landing blind.
+  await call('PATCH', `/projects/${p.id}`, { checks: ['node check.js'] });
+  const w = await runTodo(p.id, 'Unvouched', { 'w.txt': 'w\n' });
+  const held = await waitFor(async () => {
+    const x = await todoOf(w.number);
+    return x.phase === 'review' && x;
+  }, 30000);
+  assert.match(held.gateReason, /check tool itself broke/);
+  assert.equal(held.checks.fixes, 0);
+  assert.ok(!held.checkLog?.length);
+  for (const x of [u, v, w]) await call('POST', `/todos/${x.number}/action`, { action: 'close' });
+});
+
+test('checks: a tool that breaks only in the merge queue sends nothing back to the agent; the next Done lands it', async () => {
+  const repo = mkRepo('repo-tool2');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  // Runs fine in the todo's worktree; once main has moved, the tool cannot be run at all (exit 127).
+  await call('PATCH', `/projects/${p.id}`, { checks: ['test ! -f breaker.txt || no-such-check-tool-here'] });
+  const t = await runTodo(p.id, 'Lands anyway', { 'late.txt': 'x\n' });
+  await waitFor(async () => (await phaseOf(t.number)) === 'review', 30000);
+  fs.writeFileSync(path.join(repo, 'breaker.txt'), 'b\n');
+  sh(repo, 'add', '.');
+  sh(repo, 'commit', '-qm', 'main moved');
+  await call('POST', `/todos/${t.number}/action`, { action: 'done' });
+  const back = await waitFor(async () => {
+    const x = await todoOf(t.number);
+    return x.phase === 'review' && x.checks?.onBase && x;
+  }, 30000);
+  assert.equal(back.checks.passed, true);
+  assert.match(back.checks.broken[0].why, /exit 127/);
+  assert.ok(back.messages.some((m) => /check tool broke while checking on top of the latest main[\s\S]*not counted against the task[\s\S]*Done again lands it/.test(m.text) && !m.error));
+  assert.ok(!back.messages.some((m) => m.pending), 'nothing was sent to the agent');
+  assert.equal(srv.store.data.todos.filter((x) => x.toolKey && x.projectId === p.id).length, 1);
+  await call('POST', `/todos/${t.number}/action`, { action: 'done' });
+  await waitFor(async () => (await phaseOf(t.number)) === 'done', 30000);
+  assert.ok(fs.existsSync(path.join(repo, 'late.txt')));
+  assert.equal(srv.store.data.todos.filter((x) => x.toolKey && x.projectId === p.id).length, 1, 'the same breakage is one todo');
 });

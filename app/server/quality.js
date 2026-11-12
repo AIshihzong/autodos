@@ -73,15 +73,84 @@ export function runCheck(dir, command, { signal, timeoutMs = 10 * 60_000 } = {})
       child.stdout.destroy();
       child.stderr.destroy();
       if (signal?.aborted) return reject(new Error('Stopped'));
-      if (err) return resolve({ command, ok: false, code: -1, timedOut, durationMs: Date.now() - started, output: err.message });
-      resolve({ command, ok: code === 0 && !timedOut, code, timedOut, durationMs: Date.now() - started, output: output.trim() });
+      if (err) return resolve(judged({ command, ok: false, code: -1, timedOut, durationMs: Date.now() - started, output: err.message, spawnError: err.code || 'error' }, dir));
+      resolve(judged({ command, ok: code === 0 && !timedOut, code, ...(killedBy ? { signal: killedBy } : {}), timedOut, durationMs: Date.now() - started, output: output.trim() }, dir));
     };
+    let killedBy = null;
     child.on('error', (e) => finish(-1, e));
     // 'exit' fires when the shell ends even if a grandchild keeps the pipes; give output a moment to drain.
-    child.on('exit', (code) => setTimeout(() => finish(code), 300));
-    child.on('close', (code) => finish(code));
+    child.on('exit', (code, sig) => ((killedBy = sig || killedBy), setTimeout(() => finish(code), 300)));
+    child.on('close', (code, sig) => ((killedBy = sig || killedBy), finish(code)));
   });
 }
+
+/**
+ * A check that did not pass either says "no" or never got to say anything. Only a tool that ran to its end
+ * and reported a result counts against the work; a tool that could not start, was killed, timed out or fell
+ * over by itself is the tool's problem (`broken`), and in doubt it is the tool.
+ */
+const VERDICT = [
+  /^not ok\b/m, // TAP
+  /^# fail [1-9]/m, // node --test
+  /\b[1-9]\d* (?:tests? |specs? |examples? |assertions? )?(?:failed|failing|failures?|errors?)\b/i, // jest, vitest, mocha, pytest, rspec, eslint ("3 errors")
+  /\b(?:failed|failures|errors): [1-9]/i,
+  /(?:^|\s)(?:FAIL|FAILED|FAILURE|✗|✖|×)(?:[\s:]|$)/m,
+  /\bAssertion(?:Error| failed)\b|\bassert(?:ion)? .*failed\b/i,
+  /\berror TS\d+|\berror\[E\d+\]|: error: |\b\d+:\d+\s+error\b/, // tsc, rustc, gcc/mypy, eslint
+  /\btest result: FAILED\b|^--- FAIL/m, // cargo, go
+  /\bexpected\b[\s\S]{0,200}\b(?:received|actual|but got|to equal|to be)\b/i,
+];
+const CRASH = [
+  /\b(?:command not found|not found: |No such file or directory|Permission denied|cannot execute|Exec format error|Bad CPU type|bad interpreter)\b/i,
+  /\bsyntax error\b.*(?:unexpected|near)|\bunexpected end of file\b/i, // the shell reading the script
+  /\b(?:Segmentation fault|Bus error|Illegal instruction|Abort trap|core dumped|Killed: 9|Out of memory|heap out of memory)\b/i,
+  /\bdyld(?:\[\d+\])?: |Library not loaded|image not found|symbol not found/i,
+  /\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find (?:module|package)|ERR_UNKNOWN_FILE_EXTENSION|ERR_REQUIRE_ESM)\b/,
+  /^(?:Syntax|Reference|Type|Range)Error\b[\s\S]*\n\s+at .+\n[\s\S]*Node\.js v\d/m, // an uncaught exception ended node
+  /^\s+at .+\(node:internal\/[\s\S]*Node\.js v\d/m,
+  /^Traceback \(most recent call last\)/m,
+  /\b(?:ModuleNotFoundError|ImportError|IndentationError)\b/,
+  /\bnpm (?:ERR!|error) (?:Missing script|code E[A-Z]+|enoent|syscall)|\bENOENT\b|\bEACCES\b|\bENOSPC\b|\bEMFILE\b/i,
+  /\bpanicked at\b|\bfatal error: |\bInternal(?: compiler)? error\b/i,
+];
+
+export function classifyCheck(r) {
+  if (r.ok) return null;
+  if (r.spawnError) return { why: `it could not be started (${r.spawnError})`, feature: `spawn ${r.spawnError}` };
+  if (r.timedOut) return { why: 'it timed out', feature: 'timeout' };
+  if (r.signal) return { why: `it was killed by ${r.signal}`, feature: `signal ${r.signal}` };
+  if (r.code === 126 || r.code === 127) return { why: `the command could not be run (exit ${r.code})`, feature: `exit ${r.code}` };
+  if (r.code > 128 && r.code < 256) return { why: `it was killed by signal ${r.code - 128} (exit ${r.code})`, feature: `signal ${r.code - 128}` };
+  if (r.code == null || r.code < 0) return { why: 'it ended without an exit code', feature: 'no exit code' };
+  const out = String(r.output || '');
+  if (VERDICT.some((re) => re.test(out))) return null; // it reached a result, and the result is "no"
+  const crash = out.split('\n').find((l) => CRASH.some((re) => re.test(l))) ?? (CRASH.some((re) => re.test(out)) ? out.split('\n').find((l) => /Error\b/.test(l)) || 'crashed' : null);
+  if (crash != null) return { why: `it crashed by itself: ${crash.trim().slice(0, 160)}`, feature: `crash ${crash}` };
+  if (r.code === 1) return null; // the plain "no" of a check that prints nothing (test -f, grep -q, diff)
+  return { why: `it exited with code ${r.code} without reporting a result`, feature: `exit ${r.code}` };
+}
+
+/** The same breakage reads the same whichever worktree, todo or moment it happened in. */
+const featureOf = (feature, dir) =>
+  String(feature)
+    .split(dir || '\0').join('.')
+    .replace(/(?:\/[\w.@~+-]+){2,}\//g, '…/')
+    .replace(/0x[0-9a-f]+|\d+/gi, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+
+function judged(r, dir) {
+  const c = classifyCheck(r);
+  return c ? { ...r, broken: true, why: c.why, feature: featureOf(c.feature, dir) } : r;
+}
+
+/** Checks that said "no": the work's to fix. */
+export const failedChecks = (results) => (results || []).filter((r) => !r.ok && !r.broken);
+/** Checks whose tool broke: nothing is known about the work, and the tool needs fixing. */
+export const brokenChecks = (results) => (results || []).filter((r) => r.broken);
+/** The key one tool breakage is filed under: project + check command + what the breakage looks like. */
+export const toolKey = (projectId, r) => `${projectId || ''}|${r.command}|${r.feature || ''}`;
 
 export async function runChecks(dir, commands, opts) {
   const results = [];
@@ -90,7 +159,7 @@ export async function runChecks(dir, commands, opts) {
 }
 
 export function fixPrompt(results) {
-  const failed = results.filter((r) => !r.ok);
+  const failed = failedChecks(results);
   return [
     'The project checks failed after your change. Fix the code so they pass.',
     'Do not skip, delete or weaken tests, assertions, lint rules or timeouts to make them pass; if a check itself is wrong, say so in your summary instead.',

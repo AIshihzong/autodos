@@ -206,6 +206,7 @@ function Quality({ todo }: { todo: Todo }) {
               <button className="q-cmd" onClick={() => setOpenOut(openOut === i ? null : i)}>
                 <span className={r.ok ? 'ok-dot' : 'bad-dot'} />
                 <code>{r.command}</code>
+                {r.broken && <span className="muted small">· {t.checkToolBroke}</span>}
                 <span className="muted small grow-right">{duration(r.durationMs)}</span>
               </button>
               {openOut === i && <pre className="live-out">{r.output || '(no output)'}</pre>}

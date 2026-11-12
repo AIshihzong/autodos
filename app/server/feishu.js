@@ -353,7 +353,7 @@ export class FeishuLink {
     const said = [...(t.messages || [])].reverse().find((x) => x.role === 'agent' && !x.hidden)?.text;
     if (t.phase === 'review' && said) lines.push(String(said).slice(0, 1500));
     if (t.phase === 'failed' && t.error) lines.push(`原因：${String(t.error).slice(0, 500)}`);
-    if (t.checks?.results?.length) lines.push(t.checks.results.map((r) => `${r.ok ? '✅' : '❌'} \`${r.command}\``).join('\n'));
+    if (t.checks?.results?.length) lines.push(t.checks.results.map((r) => `${r.ok ? '✅' : r.broken ? '🛠' : '❌'} \`${r.command}\``).join('\n'));
     const url = this.publicUrl();
     if (url) lines.push(`[在 Autodos 中打开](${url.replace(/\/$/, '')}/#/todo/${t.number})`);
     const buttons = [];

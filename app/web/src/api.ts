@@ -12,7 +12,7 @@ export interface Todo {
   proof?: { items: { id: string; text: string; result: 'pass' | 'fail' | ''; evidence: string; files: string[]; absent?: string[]; ok: boolean }[]; missing: string[]; failed: string[]; at: string } | null;
   checks?: { results: CheckResult[]; passed: boolean; fixes: number; at: string } | null; review?: { reviewer: string; summary: string; findings: Finding[]; at: string } | null; error?: string | null; createdAt: string; updatedAt: string; scheduleId?: string | null;
 }
-export interface CheckResult { command: string; ok: boolean; code: number; durationMs: number; output: string }
+export interface CheckResult { command: string; ok: boolean; code: number; durationMs: number; output: string; broken?: boolean; why?: string }
 export interface Finding { severity: 'high' | 'medium' | 'low'; file: string; line: number; title: string; detail: string; fix: 'auto' | 'ask'; fixed?: boolean }
 export interface MemoryItem { text: string; at: string; todo?: number }
 export interface Rule {
