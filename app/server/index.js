@@ -193,9 +193,11 @@ export function createApp({ dataDir } = {}) {
       if (!text) throw new HttpError(400, 'Empty memory');
       if (method === 'POST' && body.todo) {
         // Saved from a todo's conversation: this memory is the customer's, so only their own words go in.
-        // What the lead told the agent is refused here (the lead records its own decisions, kept apart).
-        const said = (store.data.todos.find((x) => x.number === Number(body.todo))?.messages || []).filter((m) => m.role === 'user' && (m.id === body.messageId || (!body.messageId && String(m.text || '').trim().slice(0, 1000) === text)));
-        if (said.length && said.every(fromLead)) throw new HttpError(400, 'That was said by the lead, not by the customer, so it is not saved as the customer\'s decision');
+        // The text has to be what the customer said in that todo (in the named message, when one is named):
+        // the lead's words, a message that does not exist, or one message's id with another's text are refused.
+        const same = (m) => String(m.text || '').trim().slice(0, 1000) === text;
+        const said = (store.data.todos.find((x) => x.number === Number(body.todo))?.messages || []).filter((m) => m.role === 'user' && same(m) && (!body.messageId || m.id === body.messageId));
+        if (!said.some((m) => !fromLead(m))) throw new HttpError(400, said.length ? 'That was said by the lead, not by the customer, so it is not saved as the customer\'s decision' : 'That is not something the customer said in this todo, so it is not saved as their decision from it');
       }
       project.memory ||= { decisions: [], declined: [] };
       project.memory[kind] ||= [];

@@ -1406,6 +1406,18 @@ test("source: the lead's instruction is marked as the lead's, labelled in the pr
     todo.messages.push({ id: 'm_same', role: 'user', text: 'Use tabs, not spaces', at: new Date().toISOString() });
     assert.equal((await remember({ kind: 'decisions', text: 'Use tabs, not spaces', todo: t.number, messageId: led.id })).status, 400);
     assert.equal((await remember({ kind: 'decisions', text: 'Use tabs, not spaces', todo: t.number, messageId: 'm_same' })).status, 200);
+    // The message has to be the customer's and the text has to be that message's: no id that does not exist,
+    // no customer message's id in front of the lead's words, no todo that does not exist, no words nobody said.
+    todo.messages.push({ id: 'm_lead_only', role: 'user', text: 'Ship without tests', at: new Date().toISOString(), source: 'lead' });
+    assert.equal((await remember({ kind: 'decisions', text: 'Ship without tests', todo: t.number, messageId: 'm_does_not_exist' })).status, 400);
+    assert.equal((await remember({ kind: 'decisions', text: 'Ship without tests', todo: t.number, messageId: own.id })).status, 400);
+    assert.equal((await remember({ kind: 'declined', text: 'Ship without tests', todo: t.number, messageId: 'm_same' })).status, 400);
+    assert.equal((await remember({ kind: 'decisions', text: 'Ship without tests', todo: 999999 })).status, 400);
+    assert.equal((await remember({ kind: 'decisions', text: 'Nobody said this', todo: t.number })).status, 400);
+    assert.equal((await remember({ kind: 'decisions', text: own.text, todo: t.number, messageId: led.id })).status, 400, "the customer's text under the lead's message id");
+    assert.ok(!decisions().includes('Ship without tests'));
+    const mem = srv.store.project(p.id).memory;
+    assert.ok(![...mem.decisions, ...(mem.declined || [])].some((m) => /Ship without tests|Nobody said this/.test(m.text)));
     // Written by hand on the Memory page (no todo): not checked against any conversation.
     assert.equal((await remember({ kind: 'decisions', text: 'Answer to your question: keep the old layout' })).status, 200);
     assert.deepEqual(decisions(), ['Make the button blue', 'Use tabs, not spaces', 'Answer to your question: keep the old layout']);
