@@ -12,6 +12,7 @@ import { leadOptions, leadPrompt, parseLead, ownerHits } from './lead.js';
 import { parseConfig } from './autopilot.js';
 import { runtimes } from './runtimes.js';
 import { classifyCheck, toolKey } from './quality.js';
+import { outsideWrites, toolPaths, ignoredRoots, workdirLine, moveBackText } from './outside.js';
 import { parseAcceptance, buildChecklist, checklistBlock, parseProof, checkProof, hasText, missingProof, sendBackText } from './checklist.js';
 
 process.env.AUTODOS_ALLOW_LOCAL_CHANNELS = '1';
@@ -1679,4 +1680,172 @@ test('checks: a tool that breaks only in the merge queue sends nothing back to t
   await waitFor(async () => (await phaseOf(t.number)) === 'done', 30000);
   assert.ok(fs.existsSync(path.join(repo, 'late.txt')));
   assert.equal(srv.store.data.todos.filter((x) => x.toolKey && x.projectId === p.id).length, 1, 'the same breakage is one todo');
+});
+
+test('outside: what a turn wrote outside its working directory is found from its tool calls and the watched folders; reads, old files, temp and the working directory itself are not', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'autodos-out-')));
+  const mk = (p, text = 'x') => (fs.mkdirSync(path.dirname(p), { recursive: true }), fs.writeFileSync(p, text), p);
+  const old = (p) => (fs.utimesSync(p, new Date(Date.now() - 3600e3), new Date(Date.now() - 3600e3)), p);
+  const cwd = path.join(root, 'worktrees', 'todo-1');
+  const since = Date.now() - 500;
+  mk(path.join(cwd, 'inside.txt'));
+  const stray = mk(path.join(root, 'projects', 'new', 'index.html'));
+  mk(path.join(root, 'projects', 'new', 'node_modules', 'dep', 'index.js'));
+  const edited = mk(path.join(root, 'elsewhere', 'edited.txt'));
+  const readOnly = old(mk(path.join(root, 'elsewhere', 'read.txt')));
+  const cached = mk(path.join(root, 'cache', 'c.bin'));
+  // The project's main checkout: one file committed long ago, one that appeared while the turn ran. Another project is a plain folder.
+  const main = mkRepo(path.relative(tmp, path.join(root, 'main')));
+  const fresh = mk(path.join(main, 'fresh.txt'));
+  const plain = path.join(root, 'plain');
+  const plainNew = mk(path.join(plain, 'deep', 'new.md'));
+  old(mk(path.join(plain, 'old.md')));
+  const tools = [
+    { name: 'Bash', input: { command: `mkdir -p ${root}/projects/new && cd ${root}/projects/new && npm init -y > index.html; cat ${readOnly}; ls ${root}` } },
+    { name: 'Edit', input: { file_path: edited } },
+    { name: 'Write', input: { file_path: 'inside.txt' } },
+    { name: 'Write', input: { file_path: cached } },
+    { name: 'Read', input: { file_path: fresh } },
+    { name: 'Write', input: { file_path: path.join(root, 'never-written.txt') } },
+  ];
+  assert.ok(toolPaths(tools, cwd).includes(path.join(cwd, 'inside.txt')), 'relative edits resolve against the working directory');
+  assert.ok(toolPaths([{ name: 'Bash', input: { command: 'cd ~/projects/new && touch "$HOME/x y" a.txt' } }]).includes(path.join(os.homedir(), 'projects/new')));
+  const found = await outsideWrites({ cwd, tools, dirs: [main, plain, cwd], since, ignore: [path.join(root, 'cache')] });
+  const by = Object.fromEntries(found.map((x) => [x.path, x.source]));
+  assert.deepEqual(by, { [stray]: 'tool', [edited]: 'tool', [fresh]: 'scan', [plainNew]: 'scan' });
+  // The default exclusions cover temp folders and Autodos's own data.
+  const ign = ignoredRoots(path.join(root, 'data'));
+  assert.ok(ign.includes(fs.realpathSync(os.tmpdir())) && ign.includes(path.join(root, 'data')));
+  assert.deepEqual((await outsideWrites({ cwd, tools, dirs: [], since, ignore: ign })).length, 0, 'everything here is under the temp folder');
+  // Not moved back yet: still reported on the next turn. Moved back: gone. Older than the todo's move to this project: never counted.
+  const later = Date.now() + 5000;
+  const carried = found.filter((x) => x.source === 'tool');
+  assert.deepEqual((await outsideWrites({ cwd, tools: [], dirs: [], since: later, carried })).map((x) => x.path).sort(), [edited, stray].sort());
+  fs.renameSync(stray, path.join(cwd, 'index.html'));
+  assert.deepEqual((await outsideWrites({ cwd, tools: [], dirs: [], since: later, carried })).map((x) => x.path), [edited]);
+  assert.deepEqual(await outsideWrites({ cwd, tools: [], dirs: [], since: later, carried, floor: later }), [], 'nothing from before movedAt');
+  assert.deepEqual(await outsideWrites({ cwd, tools, dirs: [main, plain], since, floor: later, ignore: [] }), [], 'the floor holds for this turn\'s finds too');
+  // The agent's instructions name the directory; the move-back note names the files and the directory.
+  assert.match(workdirLine(cwd), new RegExp(`Your working directory is ${cwd.replace(/[/.]/g, '\\$&')} `));
+  const note = moveBackText({ title: 'Build it', outside: { cwd, paths: found } });
+  assert.ok(note.includes(stray) && note.includes(cwd) && /Move what belongs to this task into the working directory/.test(note));
+  assert.match(moveBackText({ title: '做个页面', outside: { cwd, paths: found } }), /搬进工作目录/);
+  assert.equal(moveBackText({ title: 'x' }), '');
+});
+
+test('outside: an agent that writes outside its worktree is found as the turn ends; the lead is told and has it moved back; the instructions name the working directory', async () => {
+  const repo = mkRepo('repo-outside');
+  const other = mkRepo('repo-outside-other');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  await call('POST', '/projects', { path: other });
+  await call('PATCH', `/projects/${p.id}`, { checks: ['test -f a.txt'], lead: { decide: true }, autopilot: { accept: true } });
+  const orig = runtimes.demo.run;
+  const think = srv.lead.think;
+  const prompts = [];
+  const leadSaw = [];
+  srv.lead.think = function (t, project, options, rounds) {
+    if (/Stray work/.test(t.title)) leadSaw.push(leadPrompt(t, project, options, rounds));
+    return think.call(this, t, project, options, rounds);
+  };
+  const built = path.join(repo, 'site', 'index.html'); // in the main checkout, not the worktree
+  const elsewhere = path.join(other, 'notes.txt'); // in another project's folder
+  runtimes.demo.run = async (o) => {
+    if (o.kind !== 'build' || !/Stray work/.test(o.title || o.prompt)) return orig(o);
+    prompts.push({ text: o.prompt, cwd: o.cwd });
+    if (prompts.length === 1) {
+      // Like #116: the result goes somewhere else and the worktree stays empty.
+      fs.mkdirSync(path.dirname(built), { recursive: true });
+      fs.writeFileSync(built, '<h1>hi</h1>\n');
+      o.onTool?.({ name: 'Bash', input: { command: `mkdir -p ${path.dirname(built)} && echo '<h1>hi</h1>' > ${built}` } });
+      fs.writeFileSync(elsewhere, 'notes\n'); // no tool call names this one: only the watched folder shows it
+    } else {
+      fs.mkdirSync(path.join(o.cwd, 'site'), { recursive: true });
+      fs.renameSync(built, path.join(o.cwd, 'site', 'index.html'));
+      fs.rmSync(elsewhere);
+      fs.rmdirSync(path.dirname(built));
+    }
+    return { text: prompts.length === 1 ? 'Built the page.' : 'Moved the page into the working directory.', sessionId: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 }, simulated: true };
+  };
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Stray work', projectId: p.id, start: true });
+    const back = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return x.messages.some((m) => m.lead) && x;
+    }, 30000);
+    const wt = prompts[0].cwd;
+    assert.ok(wt.includes(path.join('worktrees', p.id)) && path.isAbsolute(wt));
+    // The agent's instructions name its working directory, as an absolute path.
+    assert.ok(prompts[0].text.includes(`Your working directory is ${wt} `), prompts[0].text);
+    // Found as the turn ended, and said on the todo.
+    const found = back.messages.find((m) => m.kind === 'outside');
+    assert.ok(found && found.text.includes(built) && found.text.includes(elsewhere) && found.text.includes(wt), found?.text);
+    // Not closed as "nothing changed", not landed: the lead got it, with the paths.
+    assert.ok(back.messages.some((m) => m.kind === 'autopilot' && /Not landed by itself: it wrote outside its working directory/.test(m.text)));
+    assert.equal(leadSaw.length >= 1, true);
+    assert.ok(leadSaw[0].includes('Written outside the working directory') && leadSaw[0].includes(built) && leadSaw[0].includes(`${elsewhere} (seen)`) && leadSaw[0].includes(wt));
+    // The lead sends it back: move it into the working directory, by its path.
+    const order = back.messages.find((m) => m.lead);
+    assert.ok(order.text.includes(built) && order.text.includes(wt) && /Move what belongs to this task into the working directory/.test(order.text), order.text);
+    assert.ok(back.messages.some((m) => m.kind === 'lead' && /sent it back/.test(m.text)));
+    // The next turn's instructions carry it, with the working directory again; once moved, the change is real and lands.
+    await waitFor(async () => (await phaseOf(t.number)) === 'done', 40000);
+    assert.equal(prompts.length, 2);
+    assert.ok(prompts[1].text.includes(built) && prompts[1].text.includes(`Your working directory is ${wt} `), prompts[1].text);
+    assert.equal(prompts[1].text.split('The last turn left files outside').length, 2, 'said once');
+    const end = await todoOf(t.number);
+    assert.ok(!end.outside, 'nothing is outside any more');
+    assert.equal(end.messages.filter((m) => m.kind === 'outside').length, 1);
+    assert.equal(fs.readFileSync(built, 'utf8'), '<h1>hi</h1>\n', 'delivered through the worktree and the merge');
+    assert.match(sh(repo, 'log', '--oneline', '-1', '--', 'site/index.html'), /\S/);
+  } finally {
+    runtimes.demo.run = orig;
+    srv.lead.think = think;
+  }
+});
+
+test('outside: without a lead the next turn is still told to move the work back, and a todo moved to another project is not blamed for what lies in the old one', async () => {
+  const repo = mkRepo('repo-outside2');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  const orig = runtimes.demo.run;
+  const prompts = [];
+  const stray = path.join(repo, 'stray.txt');
+  runtimes.demo.run = async (o) => {
+    if (o.kind !== 'build' || !/Stray again/.test(o.title || o.prompt)) return orig(o);
+    prompts.push(o.prompt);
+    if (prompts.length === 1) {
+      fs.writeFileSync(stray, 's\n');
+      o.onTool?.({ name: 'Write', input: { file_path: stray } });
+    }
+    return { text: 'ok', sessionId: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 }, simulated: true };
+  };
+  try {
+    const { body: t } = await call('POST', '/todos', { title: 'Stray again', projectId: p.id, start: true });
+    const first = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return x.phase === 'review' && x;
+    }, 30000);
+    assert.deepEqual(first.outside.paths, [{ path: fs.realpathSync(stray), source: 'tool' }]);
+    // The person replies with something else entirely: the instructions still ask for the move.
+    await call('POST', `/todos/${t.number}/messages`, { text: 'Also add a readme' });
+    const second = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return prompts.length === 2 && x.phase === 'review' && x;
+    }, 30000);
+    assert.ok(prompts[1].includes('The last turn left files outside') && prompts[1].includes(fs.realpathSync(stray)) && prompts[1].includes(first.worktree));
+    // It did not move it: still outside, still said.
+    assert.equal(second.outside.paths.length, 1);
+    // Moved to another project: what lies in the old place is from before the move and is left alone.
+    const { body: q } = await call('POST', '/projects', { path: mkRepo('repo-outside3') });
+    assert.equal((await call('PATCH', `/todos/${t.number}`, { projectId: q.id })).status, 200);
+    const moved = await waitFor(async () => {
+      const x = await todoOf(t.number);
+      return prompts.length === 3 && x.projectId === q.id && x.phase === 'review' && x;
+    }, 30000);
+    assert.ok(moved.movedAt && !moved.outside, 'pre-move writes do not count');
+    assert.ok(!prompts[2].includes('The last turn left files outside') && prompts[2].includes(`Your working directory is ${moved.worktree} `));
+    assert.ok(fs.existsSync(stray), 'and nothing was deleted');
+    await call('POST', `/todos/${t.number}/action`, { action: 'close' });
+  } finally {
+    runtimes.demo.run = orig;
+  }
 });

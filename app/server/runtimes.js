@@ -108,7 +108,7 @@ function spawnLines(bin, args, { cwd, signal, onLine, onStderr, env }) {
 }
 
 const claude = {
-  async run({ prompt, cwd, kind, sessionId, model, signal, onText, settings, env, onSession }) {
+  async run({ prompt, cwd, kind, sessionId, model, signal, onText, settings, env, onSession, onTool }) {
     const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
     const permission = ['plan', 'chief', 'review'].includes(kind) ? 'plan' : settings.claudePermissionMode || 'acceptEdits';
     args.push('--permission-mode', permission);
@@ -139,6 +139,7 @@ const claude = {
               onText?.(c.text + '\n\n');
             } else if (c.type === 'tool_use') {
               onText?.(`› ${c.name}${toolHint(c.input)}\n`);
+              onTool?.({ name: c.name, input: c.input || {} }); // lets the runner see where the turn wrote
             }
           }
         } else if (ev.type === 'result') {

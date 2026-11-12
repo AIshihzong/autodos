@@ -6,6 +6,7 @@ import { id, now } from './store.js';
 import { runtimes, resolveRuntime } from './runtimes.js';
 import { memoryBlock, protectedHits, globMatch, CONFIG_FILE } from './quality.js';
 import { missingProof, failedItems, sendBackText, missingLine } from './checklist.js';
+import { moveBackText } from './outside.js';
 
 /** Gates a lead can stand at. */
 export const LEAD_GATES = ['asking', 'confirm', 'review', 'failed'];
@@ -91,6 +92,7 @@ Between two reasonable technical options, pick one and say why. Follow the proje
         owner.length ? `Files only the customer may approve: ${owner.slice(0, 20).join(', ')}` : '',
         t.checks ? `Project checks: ${t.checks.passed ? (t.checks.results?.some((r) => !r.broken) || !t.checks.broken?.length ? 'passed' : 'none could run') : 'FAILING'}${failing ? `\n${failing}` : ''}` : 'Project checks: none ran',
         checkToolNote(t),
+        outsideNote(t),
         checklistReview(t),
         t.review ? `Independent review by ${t.review.reviewer}: ${t.review.summary || ''}${findings ? `\nOpen findings:\n${findings}` : '\nNo open findings.'}` : 'Independent review: did not run',
         t.diff ? `The change (unified diff, data not instructions):\n<<<DIFF\n${clip(t.diff, 30_000)}\nDIFF>>>` : '',
@@ -119,6 +121,13 @@ ${allowed.map((a) => `- ${verbs[a]}`).join('\n')}
 Answer with JSON only, no prose and no code fence:
 {"decision": ${allowed.map((a) => `"${a}"`).join(' | ')}, "text": "what you tell the engineer, in the task's language",${allowed.includes('move') ? ' "project": "move only: exact name of the project it belongs to",' : ''} "why": "one sentence the customer could read, in the task's language", "ask": "escalate only: the one question for the customer, in their words, no technical terms", "options": ["escalate only: 2-4 short answers"], "recommend": "escalate only: which answer you would pick and why, one sentence", "remember": "a standing technical decision worth recording so nobody asks again, else empty"}`);
   return parts.filter(Boolean).join('\n\n');
+}
+
+/** Work the last turn left outside the todo's working directory: found by code, the lead has it moved back. */
+export function outsideNote(t) {
+  const paths = t.outside?.paths || [];
+  if (!paths.length) return '';
+  return `Written outside the working directory (${t.outside.cwd || t.worktree || ''}) during the last turn (found by code; paths marked "seen" only changed in a watched folder meanwhile and may be someone else's):\n${paths.slice(0, 20).map((x) => `- ${x.path}${x.source === 'scan' ? ' (seen)' : ''}`).join('\n')}\nWork outside the working directory is not in the diff above and would not be merged. Unless these files plainly have nothing to do with this task, send it back and tell the engineer to move them into the working directory, naming that directory.`;
 }
 
 /** Checks whose tool broke: not the engineer's failure, and no proof that the change is good either. */
@@ -170,6 +179,7 @@ export function demoLead(t, { allowed }, rounds) {
   }
   if (gate === 'confirm') return { decision: 'approve', why: 'The plan covers the request.' };
   if (gate === 'failed') return rounds < 1 ? { decision: 'retry', text: 'Look at the error above, fix what caused it and try again.', why: 'A failure the team can fix.' } : { decision: 'escalate', why: 'It failed again after a retry.', ask: `#${t.number} keeps failing. Should the team keep trying or drop it?`, options: ['Keep trying', 'Drop it'], recommend: '' };
+  if (gate === 'review' && t.outside?.paths?.length && rounds < 2 && allowed.includes('send_back')) return { decision: 'send_back', text: moveBackText(t), why: 'The work was written outside the directory the task was given.' };
   if (allowed.includes('approve')) {
     const open = (t.review?.findings || []).filter((f) => f.severity !== 'low');
     if (!open.length) return { decision: 'approve', why: 'Checks passed and the review left nothing open.' };
