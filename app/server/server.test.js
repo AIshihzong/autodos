@@ -11,6 +11,8 @@ import { isConfirm, isDrop, requirementText } from './requirements.js';
 import { leadOptions, leadPrompt, parseLead, ownerHits } from './lead.js';
 import { parseConfig } from './autopilot.js';
 import { runtimes } from './runtimes.js';
+import { fromLead, fromCustomer } from './store.js';
+import { LEAD_NOTE } from './runner.js';
 
 process.env.AUTODOS_ALLOW_LOCAL_CHANNELS = '1';
 let srv;
@@ -1341,5 +1343,74 @@ test('requirements: nothing is built before the customer confirms the card; smal
   } finally {
     srv.chief.analyze = null;
     project.analyst = false;
+  }
+});
+
+test("source: the lead's instruction is marked as the lead's, labelled in the prompt, and never saved as the customer's decision", async () => {
+  const repo = mkRepo('repo-source');
+  const { body: p } = await call('POST', '/projects', { path: repo });
+  const real = runtimes.demo.run;
+  const prompts = [];
+  runtimes.demo.run = async (o) => (o.kind === 'build' && prompts.push(o.prompt), real(o));
+  const remember = (body) => call('POST', `/projects/${p.id}/memory`, body);
+  const decisions = () => (srv.store.project(p.id).memory?.decisions || []).map((m) => m.text);
+  try {
+    const t = await runTodo(p.id, 'Source work', { 's.txt': 's\n' });
+    await waitFor(async () => (await phaseOf(t.number)) === 'review', 30000);
+    const todo = srv.store.data.todos.find((x) => x.number === t.number);
+    const turns = () => todo.messages.filter((m) => m.role === 'agent').length;
+
+    // The lead speaks: same turn as the customer (role user), but the message says who it is from.
+    let n = turns();
+    srv.runner.reply(todo, 'Use tabs, not spaces', { lead: true });
+    const led = todo.messages.at(-1);
+    assert.equal(led.role, 'user');
+    assert.equal(led.source, 'lead');
+    await waitFor(async () => turns() > n && (await phaseOf(t.number)) === 'review', 30000);
+    assert.ok(prompts.at(-1).includes(`${LEAD_NOTE}\nUse tabs, not spaces`), 'the prompt says these are the lead\'s words');
+    assert.match(prompts.at(-1), /Instructions from your team's lead:/);
+    assert.doesNotMatch(prompts.at(-1), /Notes from the person/);
+    const seen = (await todoOf(t.number)).messages.find((m) => m.id === led.id);
+    assert.equal(seen.source, 'lead', 'the board gets the source and shows the lead');
+
+    // The customer speaks: no source, and the prompt calls it theirs. The lead's earlier words stay the lead's.
+    n = turns();
+    await call('POST', `/todos/${t.number}/messages`, { text: 'Make the button blue' });
+    const own = todo.messages.at(-1);
+    assert.equal(own.role, 'user');
+    assert.equal(own.source, undefined);
+    await waitFor(async () => turns() > n && (await phaseOf(t.number)) === 'review', 30000);
+    assert.match(prompts.at(-1), /Notes from the person:\nMake the button blue/);
+    assert.match(prompts.at(-1), /Your lead: Use tabs, not spaces/);
+    assert.doesNotMatch(prompts.at(-1), /Person: Use tabs, not spaces/);
+
+    // Saving as the customer's decision: their own words go in, the lead's are refused (by message or by text).
+    assert.equal((await remember({ kind: 'decisions', text: led.text, todo: t.number, messageId: led.id })).status, 400);
+    assert.equal((await remember({ kind: 'decisions', text: led.text, todo: t.number })).status, 400);
+    assert.equal((await remember({ kind: 'declined', text: led.text, todo: t.number })).status, 400);
+    assert.equal((await remember({ kind: 'decisions', text: own.text, todo: t.number, messageId: own.id })).status, 200);
+    assert.deepEqual(decisions(), ['Make the button blue']);
+
+    // A message saved before the field existed (lead: true, no source) is read as it is: still the lead's, not rewritten.
+    const old = { id: 'm_old_lead', role: 'user', text: 'Answer to your question: keep the old layout', at: new Date().toISOString(), lead: true };
+    todo.messages.push(old);
+    assert.equal((await remember({ kind: 'decisions', text: old.text, todo: t.number, messageId: old.id })).status, 400);
+    assert.equal((await remember({ kind: 'decisions', text: old.text, todo: t.number })).status, 400);
+    assert.deepEqual(old, { id: 'm_old_lead', role: 'user', text: 'Answer to your question: keep the old layout', at: old.at, lead: true });
+    assert.equal(fromLead(old), true);
+    assert.equal(fromCustomer(old), false);
+    assert.equal(fromCustomer({ role: 'user', text: 'x' }), true, 'a message with neither mark is the customer\'s, as before');
+    assert.equal(fromCustomer({ role: 'agent', text: 'x' }), false);
+
+    // The customer said the same thing themselves: that one is theirs to save; the lead's copy still is not.
+    todo.messages.push({ id: 'm_same', role: 'user', text: 'Use tabs, not spaces', at: new Date().toISOString() });
+    assert.equal((await remember({ kind: 'decisions', text: 'Use tabs, not spaces', todo: t.number, messageId: led.id })).status, 400);
+    assert.equal((await remember({ kind: 'decisions', text: 'Use tabs, not spaces', todo: t.number, messageId: 'm_same' })).status, 200);
+    // Written by hand on the Memory page (no todo): not checked against any conversation.
+    assert.equal((await remember({ kind: 'decisions', text: 'Answer to your question: keep the old layout' })).status, 200);
+    assert.deepEqual(decisions(), ['Make the button blue', 'Use tabs, not spaces', 'Answer to your question: keep the old layout']);
+    await call('POST', `/todos/${t.number}/action`, { action: 'close' });
+  } finally {
+    runtimes.demo.run = real;
   }
 });

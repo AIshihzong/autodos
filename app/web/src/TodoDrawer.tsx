@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { actions, ago, duration, State, Todo, useLive } from './api';
+import { actions, ago, duration, fromLead, State, Todo, useLive } from './api';
 import { PhaseBadge, todoKey } from './Board';
 import { RichText } from './Chat';
 import { useDialog } from './ui';
@@ -551,7 +551,7 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
                     {m.durationMs ? <span className="muted small">{duration(m.durationMs)}</span> : null}
                   </div>
                 )}
-                {m.role === 'user' && m.lead && (
+                {m.role === 'user' && fromLead(m) && (
                   <div className="msg-head">
                     <strong>{t.leadName}</strong>
                   </div>
@@ -559,10 +559,10 @@ export function TodoDrawer({ state, id, onClose, onOpen }: { state: State; id: s
                 <div className="msg-body">
                   <RichText text={m.text} state={state} onOpen={onOpen} />
                 </div>
-                {m.role === 'user' && !m.lead && project && (
+                {m.role === 'user' && !fromLead(m) && project && (
                   <div className="remember">
-                    <button onClick={() => run(async () => (await actions.remember(project, 'decisions', m.text, todo.number), setNote(t.remembered)))}>{t.saveDecision}</button>
-                    <button onClick={() => run(async () => (await actions.remember(project, 'declined', m.text, todo.number), setNote(t.remembered)))}>{t.saveDeclined}</button>
+                    <button onClick={() => run(async () => (await actions.remember(project, 'decisions', m.text, todo.number, m.id), setNote(t.remembered)))}>{t.saveDecision}</button>
+                    <button onClick={() => run(async () => (await actions.remember(project, 'declined', m.text, todo.number, m.id), setNote(t.remembered)))}>{t.saveDeclined}</button>
                   </div>
                 )}
               </div>

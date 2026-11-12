@@ -35,7 +35,7 @@ const tools = [
     inputSchema: { type: 'object', properties: { number: { type: 'integer' } }, required: ['number'] },
     run: async ({ number }) => {
       const t = await api('GET', `/todos/${number}`);
-      return { ...brief(t), description: t.description, plan: t.plan, branch: t.branch, messages: t.messages.map((m) => ({ role: m.role, text: m.text, at: m.at })) };
+      return { ...brief(t), description: t.description, plan: t.plan, branch: t.branch, messages: t.messages.map((m) => ({ role: m.role, ...(m.source === 'lead' || m.lead ? { source: 'lead' } : {}), text: m.text, at: m.at })) };
     },
   },
   {

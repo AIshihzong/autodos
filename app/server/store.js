@@ -127,3 +127,12 @@ export class Store extends EventEmitter {
     return AGENT_COLORS[this.data.agents.length % AGENT_COLORS.length];
   }
 }
+
+/**
+ * Who said a message. The lead's instructions to an agent sit in the same turn as the customer's words
+ * (role 'user'), so the role cannot tell them apart: `source: 'lead'` does. Messages saved before the field
+ * existed carry `lead: true` instead and are read as they are; nothing stored is rewritten.
+ */
+export const fromLead = (m) => !!m && (m.source === 'lead' || m.lead === true);
+/** The customer's own words: a user message that did not come from the lead. */
+export const fromCustomer = (m) => !!m && m.role === 'user' && !fromLead(m);

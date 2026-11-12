@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 export type Phase = 'todo' | 'queued' | 'planning' | 'confirm' | 'building' | 'asking' | 'review' | 'merging' | 'shipping' | 'done' | 'failed' | 'closed';
-export interface Message { hidden?: boolean; id: string; role: 'user' | 'agent' | 'system' | 'event'; text: string; at: string; agentId?: string; kind?: string; error?: boolean; durationMs?: number; pending?: boolean; lead?: boolean }
+export interface Message { hidden?: boolean; id: string; role: 'user' | 'agent' | 'system' | 'event'; text: string; at: string; agentId?: string; kind?: string; error?: boolean; durationMs?: number; pending?: boolean; source?: 'lead'; lead?: boolean }
+/** The lead's instruction to an agent (role 'user', marked by source; `lead` is the mark older messages carry). */
+export const fromLead = (m: Message) => m.source === 'lead' || !!m.lead;
 export interface Todo {
   id: string; number: number; title: string; description: string; labels: string[]; projectId: string | null; agentId: string | null;
   phase: Phase; mode: 'plan' | 'run'; plan: string; planApproved: boolean; messages: Message[]; live: string; runtime?: string;
@@ -202,7 +204,7 @@ export const actions = {
   detectChecks: (id: string) => api<string[]>('GET', `/projects/${id}/detect-checks`),
   syncUpstream: (id: string) => api<{ state: string; lastTodo?: number }>('POST', `/projects/${id}/sync`, {}),
   loadConfig: (id: string) => api<{ from: string; applied: string[]; rules: number; warnings: string[] }>('POST', `/projects/${id}/load-config`, {}),
-  remember: (project: Project, kind: 'decisions' | 'declined', text: string, todo?: number) => api('POST', `/projects/${project.id}/memory`, { kind, text, todo }),
+  remember: (project: Project, kind: 'decisions' | 'declined', text: string, todo?: number, messageId?: string) => api('POST', `/projects/${project.id}/memory`, { kind, text, todo, messageId }),
   forget: (project: Project, kind: 'decisions' | 'declined', text: string) => api('DELETE', `/projects/${project.id}/memory`, { kind, text }),
   projectHistory: (id: string) => api<Commit[]>('GET', `/projects/${id}/history`),
   createTodo: (t: Partial<Todo> & { start?: boolean }) => api<Todo>('POST', '/todos', t),

@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Store, id, now } from './store.js';
+import { Store, id, now, fromLead } from './store.js';
 import { Runner, PHASES } from './runner.js';
 import { Chief, newTodo, pickAgent, labelsFor } from './chief.js';
 import { Lead } from './lead.js';
@@ -191,6 +191,12 @@ export function createApp({ dataDir } = {}) {
       const kind = body.kind === 'declined' ? 'declined' : 'decisions';
       const text = String(body.text || '').trim().slice(0, 1000);
       if (!text) throw new HttpError(400, 'Empty memory');
+      if (method === 'POST' && body.todo) {
+        // Saved from a todo's conversation: this memory is the customer's, so only their own words go in.
+        // What the lead told the agent is refused here (the lead records its own decisions, kept apart).
+        const said = (store.data.todos.find((x) => x.number === Number(body.todo))?.messages || []).filter((m) => m.role === 'user' && (m.id === body.messageId || (!body.messageId && String(m.text || '').trim().slice(0, 1000) === text)));
+        if (said.length && said.every(fromLead)) throw new HttpError(400, 'That was said by the lead, not by the customer, so it is not saved as the customer\'s decision');
+      }
       project.memory ||= { decisions: [], declined: [] };
       project.memory[kind] ||= [];
       if (method === 'POST' && !project.memory[kind].some((m) => m.text === text)) project.memory[kind].push({ text, at: now(), todo: body.todo || null });
