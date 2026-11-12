@@ -216,7 +216,7 @@ export class Chief {
     // A schedule the lead described and is waiting on: a yes makes the rule, anything else leaves it unmade.
     const pending = tp.pendingRule;
     if (pending && isConfirm(text)) {
-      if (!canApprove) return say(cn ? '定时规则要由负责人确认。' : 'A schedule has to be confirmed by the owner.');
+      if (!canApprove || !canConfirm) return say(cn ? '定时规则要由负责人确认。' : 'A schedule has to be confirmed by the owner.');
       delete tp.pendingRule;
       return this.#schedule(pending, this.store.project(pending.projectId)?.id || projectId, topicId, cn);
     }

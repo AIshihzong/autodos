@@ -1683,6 +1683,13 @@ test('schedules: the 11-11 list is a normal request; "每天 9 点跑一次检�
     await say(tp, '每周发一下周报');
     assert.match(chiefSaid(tp).pop().text, /^我将设成每周一 9 点发周报。.*回复“确认”/);
     assert.equal(d.rules.length, rules, 'not made before a yes');
+    // A yes that does not come from the customer (an agent over MCP) makes nothing; the rule keeps waiting.
+    const n = chiefSaid(tp).length;
+    await call('POST', '/chief', { text: '确认', topicId: tp.id, via: 'mcp' });
+    await waitFor(() => chiefSaid(tp).length > n && !srv.chief.busy);
+    assert.equal(d.rules.length, rules, 'an agent cannot confirm a schedule for the customer');
+    assert.match(chiefSaid(tp).pop().text, /定时规则要由负责人确认/);
+    assert.ok(d.topics.find((x) => x.id === tp.id).pendingRule, 'still waiting for the customer');
     await say(tp, '确认');
     assert.equal(d.rules.length, rules + 1, 'made after the yes');
     assert.deepEqual(d.rules[d.rules.length - 1].when, { cron: '0 9 * * 1' });
